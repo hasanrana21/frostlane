@@ -1,0 +1,63 @@
+import type { FastifyInstance } from "fastify";
+import { sql } from "drizzle-orm";
+import { db } from "../db/client.js";
+
+type Check = { name: string; ok: boolean; violations: unknown[] };
+
+export async function adminRoutes(app: FastifyInstance): Promise<void> {
+  // All three checks run in one REPEATABLE READ snapshot, so they see the same moment.
+  app.get("/admin/invariants", async () => {
+    const checks = await db.transaction(
+      async (tx) => {
+        const a = await tx.execute(sql`
+          SELECT id AS zone_id, capacity_pallets, reserved_pallets
+          FROM truck_zones
+          WHERE reserved_pallets < 0 OR reserved_pallets > capacity_pallets
+          ORDER BY id`);
+        const b = await tx.execute(sql`
+          SELECT z.id AS zone_id, z.reserved_pallets,
+                 COALESCE(SUM(a.pallets) FILTER (WHERE a.status = 'ACTIVE'), 0)::int AS allocated
+          FROM truck_zones z
+          LEFT JOIN allocations a ON a.truck_zone_id = z.id
+          GROUP BY z.id
+          HAVING z.reserved_pallets <> COALESCE(SUM(a.pallets) FILTER (WHERE a.status = 'ACTIVE'), 0)
+          ORDER BY z.id`);
+        const c = await tx.execute(sql`
+          SELECT s.id AS shipment_id, s.pallets,
+                 COALESCE(SUM(a.pallets) FILTER (WHERE a.status = 'ACTIVE'), 0)::int AS allocated
+          FROM shipments s
+          LEFT JOIN allocations a ON a.shipment_id = s.id
+          WHERE s.status IN ('BOOKED', 'AT_RISK')
+          GROUP BY s.id
+          HAVING s.pallets <> COALESCE(SUM(a.pallets) FILTER (WHERE a.status = 'ACTIVE'), 0)
+          ORDER BY s.id`);
+        const mk = (name: string, rows: unknown[]): Check => ({ name, ok: rows.length === 0, violations: rows });
+        return [
+          mk("zone_reserved_within_capacity", a.rows),
+          mk("zone_reserved_equals_allocations", b.rows),
+          mk("no_partially_allocated_shipment", c.rows),
+        ];
+      },
+      { isolationLevel: "repeatable read", accessMode: "read only" },
+    );
+    return { ok: checks.every((c) => c.ok), checks };
+  });
+
+  app.get("/admin/zones", async () => {
+    const res = await db.execute(sql`
+      SELECT z.id AS "zoneId", z.code AS "zoneCode", z.kind,
+             z.temp_min AS "tempMin", z.temp_max AS "tempMax",
+             z.capacity_pallets AS "capacity", z.reserved_pallets AS "reserved",
+             z.capacity_pallets - z.reserved_pallets AS "free",
+             t.id AS "truckId", t.code AS "truckCode", t.status AS "truckStatus",
+             t.current_hub_id AS "currentHubId",
+             o.id AS "originHubId", o.code AS "originCode",
+             d.id AS "destinationHubId", d.code AS "destinationCode"
+      FROM truck_zones z
+      JOIN trucks t ON t.id = z.truck_id
+      JOIN hubs o ON o.id = t.origin_hub_id
+      JOIN hubs d ON d.id = t.destination_hub_id
+      ORDER BY z.id`);
+    return { zones: res.rows };
+  });
+}

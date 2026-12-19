@@ -18,6 +18,8 @@ services:
     environment:
       PORT: 3000
       DATABASE_URL: postgres://${POSTGRES_USER:-frostlane}:${POSTGRES_PASSWORD:-frostlane}@postgres:5432/${POSTGRES_DB:-frostlane}
+      DEMO_MODE: ${DEMO_MODE:-true}
+      DB_POOL_MAX: ${DB_POOL_MAX:-10}
     ports:
       - "${BACKEND_PORT:-3000}:3000"
     depends_on:
