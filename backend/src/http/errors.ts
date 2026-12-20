@@ -1,4 +1,5 @@
 import type { FastifyInstance } from "fastify";
+import type { z } from "zod";
 
 // A known, expected failure that maps directly to an HTTP response.
 export class AppError extends Error {
@@ -33,4 +34,15 @@ export function registerErrorHandler(app: FastifyInstance): void {
     req.log.error(err);
     return reply.status(500).send({ error: "INTERNAL", message: "Internal server error" });
   });
+}
+
+// Zod-parse request input; invalid -> 400 VALIDATION_ERROR with the issues.
+export function parseInput<T>(schema: z.ZodType<T>, value: unknown, what: string): T {
+  const r = schema.safeParse(value);
+  if (!r.success) {
+    throw new AppError(400, "VALIDATION_ERROR", `Invalid ${what}`, {
+      issues: r.error.issues.map((i) => ({ path: i.path.join("."), message: i.message })),
+    });
+  }
+  return r.data;
 }

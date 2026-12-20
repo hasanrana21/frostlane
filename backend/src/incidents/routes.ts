@@ -1,21 +1,11 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import { AppError } from "../http/errors.js";
+import { AppError, parseInput as parse } from "../http/errors.js";
 import { auditFailure } from "../audit.js";
 import { getIncident, listIncidents, proposeRescue } from "./service.js";
 
 const IdParam = z.object({ id: z.coerce.number().int().positive() });
 const ProposeQuery = z.object({ planner: z.enum(["local", "unsafe-ai"]).default("local") });
-
-function parse<T>(schema: z.ZodType<T>, value: unknown, what: string): T {
-  const r = schema.safeParse(value);
-  if (!r.success) {
-    throw new AppError(400, "VALIDATION_ERROR", `Invalid ${what}`, {
-      issues: r.error.issues.map((i) => ({ path: i.path.join("."), message: i.message })),
-    });
-  }
-  return r.data;
-}
 
 export async function incidentRoutes(app: FastifyInstance): Promise<void> {
   app.get("/incidents", async () => ({ incidents: await listIncidents() }));

@@ -91,17 +91,61 @@ const TRUCKS: TruckSeed[] = [
     etaInterval: "8 hours",
     zones: [{ ...FROZEN, code: "Z1", capacity: 12 }],
   },
+  // ---- Scenario C (approve race), all around Khulna (KHL) ----
+  // Seeded already DEGRADED with an incident in PLAN_PROPOSED and TWO valid competing plans
+  // (one per rescue truck), so two dispatchers can race to approve different plans.
+  {
+    code: "T-C-SICK", status: "DEGRADED", origin: "KHL", destination: "DHK", atOrigin: false,
+    etaInterval: "4 hours",
+    zones: [{ ...CHILLED, code: "Z1", capacity: 8 }],
+  },
+  // Two compatible rescuers at KHL, each with 6 free chilled pallets.
+  // RESCUE-1 is the only chilled truck on KHL->CTG (a booking there can take its space).
+  {
+    code: "T-C-RESCUE-1", status: "ACTIVE", origin: "KHL", destination: "CTG", atOrigin: true,
+    etaInterval: "9 hours",
+    zones: [{ ...CHILLED, code: "Z1", capacity: 6 }],
+  },
+  {
+    code: "T-C-RESCUE-2", status: "ACTIVE", origin: "KHL", destination: "SYL", atOrigin: true,
+    etaInterval: "8 hours",
+    zones: [{ ...CHILLED, code: "Z1", capacity: 6 }],
+  },
+  // Frozen-only truck at KHL: a manual override onto it must fail with TEMP_MISMATCH.
+  {
+    code: "T-C-FROZEN", status: "ACTIVE", origin: "KHL", destination: "SYL", atOrigin: true,
+    etaInterval: "8 hours",
+    zones: [{ ...FROZEN, code: "Z1", capacity: 12 }],
+  },
 ];
 
 // Pre-booked shipments (seeded straight into a zone, the zone's reserved_pallets is raised
 // by the same amount so the invariants hold).
-const SHIPMENTS = [
+type ShipmentSeed = {
+  partnerId: string; shipmentRef: string; truck: string; zone: string;
+  pallets: number; reqTempMin: number; reqTempMax: number; spoilageWindowMinutes: number;
+  origin: string; destination: string; status?: "BOOKED" | "AT_RISK";
+};
+const SHIPMENTS: ShipmentSeed[] = [
   {
     partnerId: "scenario-b", shipmentRef: "B-VACCINE-1", truck: "T-B-SICK", zone: "Z1",
     pallets: 4, reqTempMin: 2, reqTempMax: 8, spoilageWindowMinutes: 180,
     origin: "SYL", destination: "DHK",
   },
+  {
+    partnerId: "scenario-c", shipmentRef: "C-INSULIN-1", truck: "T-C-SICK", zone: "Z1",
+    pallets: 4, reqTempMin: 2, reqTempMax: 8, spoilageWindowMinutes: 240,
+    origin: "KHL", destination: "DHK", status: "AT_RISK",
+  },
 ];
+
+// Scenario C incident: alert + incident (PLAN_PROPOSED) + two PROPOSED plans.
+const SCENARIO_C = {
+  eventId: "seed-scenario-c-cooling",
+  shipmentRef: "C-INSULIN-1",
+  sickTruck: "T-C-SICK",
+  rescueTrucks: ["T-C-RESCUE-1", "T-C-RESCUE-2"],
+};
 
 export async function runSeed(): Promise<void> {
   await db.transaction(async (tx) => {
@@ -216,14 +260,57 @@ export async function seedInto(tx: Tx, { restore }: { restore: boolean }): Promi
         spoilageWindowMinutes: sh.spoilageWindowMinutes,
         originHubId: hid(sh.origin),
         destinationHubId: hid(sh.destination),
+        status: sh.status ?? "BOOKED",
       })
       .onConflictDoNothing({ target: [shipments.partnerId, shipments.shipmentRef] })
       .returning({ id: shipments.id });
     if (inserted.length === 0 || !zone) continue;
-    await tx.insert(allocations).values({ shipmentId: inserted[0]!.id, truckZoneId: zone.id, pallets: sh.pallets });
+    const [alloc] = await tx
+      .insert(allocations)
+      .values({ shipmentId: inserted[0]!.id, truckZoneId: zone.id, pallets: sh.pallets })
+      .returning({ id: allocations.id });
     await tx.execute(sql`
       UPDATE truck_zones SET reserved_pallets = reserved_pallets + ${sh.pallets}, updated_at = now()
       WHERE id = ${zone.id}`);
+    if (sh.shipmentRef === SCENARIO_C.shipmentRef) {
+      await seedScenarioCIncident(tx, alloc!.id, sh.pallets, sh.spoilageWindowMinutes, truckId);
+    }
+  }
+}
+
+/** Only runs right after the scenario-C shipment was (re)created, so it is idempotent too. */
+async function seedScenarioCIncident(
+  tx: Tx,
+  allocationId: number,
+  pallets: number,
+  spoilageWindowMinutes: number,
+  truckId: Map<string, number>,
+): Promise<void> {
+  const sickId = truckId.get(SCENARIO_C.sickTruck)!;
+  const alert = await tx.execute<{ id: number }>(sql`
+    INSERT INTO alerts (event_id, truck_id, type, payload)
+    VALUES (${SCENARIO_C.eventId}, ${sickId}, 'COOLING_FAILURE', ${JSON.stringify({ seeded: true })}::jsonb)
+    ON CONFLICT (event_id) DO NOTHING
+    RETURNING id`);
+  if (alert.rows.length === 0) return;
+  // Deadline relative to the DB clock: alert time + spoilage window.
+  const inc = await tx.execute<{ id: number }>(sql`
+    INSERT INTO incidents (alert_id, allocation_id, status, version, deadline_at)
+    SELECT ${alert.rows[0]!.id}, ${allocationId}, 'PLAN_PROPOSED', 2,
+           al.received_at + make_interval(mins => ${spoilageWindowMinutes})
+    FROM alerts al WHERE al.id = ${alert.rows[0]!.id}
+    RETURNING id`);
+  const incidentId = inc.rows[0]!.id;
+  for (const code of SCENARIO_C.rescueTrucks) {
+    const tId = truckId.get(code)!;
+    const zone = (
+      await tx.execute<{ id: number }>(sql`SELECT id FROM truck_zones WHERE truck_id = ${tId} AND code = 'Z1'`)
+    ).rows[0]!;
+    const moves = [{ toTruckId: tId, toZoneId: zone.id, pallets }];
+    await tx.execute(sql`
+      INSERT INTO rescue_plans (incident_id, source, status, moves, validation, created_by)
+      VALUES (${incidentId}, 'PLANNER', 'PROPOSED', ${JSON.stringify(moves)}::jsonb,
+              ${JSON.stringify({ ok: true, reasons: [], details: [], planner: "seed" })}::jsonb, 'planner:seed')`);
   }
 }
 

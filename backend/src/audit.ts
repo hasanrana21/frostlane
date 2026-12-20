@@ -6,7 +6,7 @@ export type AuditRow = {
   action: string;
   entityType: string;
   entityId?: string | null;
-  outcome: "SUCCESS" | "FAILED" | "CONFLICT";
+  outcome: "SUCCESS" | "FAILED" | "CONFLICT" | "REJECTED_CONFLICT" | "PLAN_STALE" | "REJECTED";
   details?: Record<string, unknown>;
 };
 

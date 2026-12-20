@@ -25,6 +25,7 @@ export const shipmentStatus = pgEnum("shipment_status", [
   "AT_RISK",
   "DELIVERED",
   "CANCELLED",
+  "RESCUED", // M4: the at-risk pallets were moved to a rescue truck
 ]);
 export const allocationStatus = pgEnum("allocation_status", ["ACTIVE", "RELEASED"]);
 export const alertType = pgEnum("alert_type", ["COOLING_FAILURE", "DELAY"]);
@@ -44,7 +45,16 @@ export const planStatus = pgEnum("plan_status", [
   "REJECTED",
   "SUPERSEDED",
 ]);
-export const auditOutcome = pgEnum("audit_outcome", ["SUCCESS", "FAILED", "CONFLICT"]);
+// M4 adds: REJECTED_CONFLICT (lost an approve race / stale version), PLAN_STALE (plan no
+// longer valid at approve time), REJECTED (manual override failed the validator).
+export const auditOutcome = pgEnum("audit_outcome", [
+  "SUCCESS",
+  "FAILED",
+  "CONFLICT",
+  "REJECTED_CONFLICT",
+  "PLAN_STALE",
+  "REJECTED",
+]);
 
 const tsz = (name: string) => timestamp(name, { withTimezone: true });
 const createdAt = () => tsz("created_at").notNull().defaultNow();
@@ -186,6 +196,17 @@ export const idempotencyKeys = pgTable("idempotency_keys", {
   responseStatus: integer("response_status").notNull(),
   responseBody: jsonb("response_body").notNull(),
   shipmentId: integer("shipment_id").references(() => shipments.id),
+  createdAt: createdAt(),
+});
+
+// Idempotency keys for approve (M4). Separate from booking keys, which belong to a partner.
+export const approvalIdempotencyKeys = pgTable("approval_idempotency_keys", {
+  id: serial("id").primaryKey(),
+  key: text("key").notNull().unique(),
+  incidentId: integer("incident_id").notNull(),
+  requestHash: text("request_hash").notNull(),
+  responseStatus: integer("response_status").notNull(),
+  responseBody: jsonb("response_body").notNull(),
   createdAt: createdAt(),
 });
 

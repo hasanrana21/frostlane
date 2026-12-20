@@ -6,14 +6,15 @@ export type IncidentStatus = "OPEN" | "PLAN_PROPOSED" | "ESCALATED" | "RESOLVED"
 /**
  * Incident state machine. Any status change not listed here is refused.
  *   OPEN          -> PLAN_PROPOSED (a valid plan was stored) | ESCALATED (no feasible rescue)
- *   PLAN_PROPOSED -> PLAN_PROPOSED (another valid plan)      | RESOLVED | DISMISSED (M4)
- *   ESCALATED     -> PLAN_PROPOSED (a later proposal worked) | DISMISSED (M4)
+ *                    | RESOLVED (manual override only)
+ *   PLAN_PROPOSED -> PLAN_PROPOSED (another valid plan)      | RESOLVED (approve / override) | DISMISSED
+ *   ESCALATED     -> PLAN_PROPOSED (a later proposal worked) | RESOLVED (manual override only) | DISMISSED
  *   RESOLVED, DISMISSED: closed, final.
  */
 export const INCIDENT_TRANSITIONS: Record<IncidentStatus, readonly IncidentStatus[]> = {
-  OPEN: ["PLAN_PROPOSED", "ESCALATED", "DISMISSED"],
+  OPEN: ["PLAN_PROPOSED", "ESCALATED", "RESOLVED", "DISMISSED"],
   PLAN_PROPOSED: ["PLAN_PROPOSED", "RESOLVED", "DISMISSED"],
-  ESCALATED: ["PLAN_PROPOSED", "DISMISSED"],
+  ESCALATED: ["PLAN_PROPOSED", "RESOLVED", "DISMISSED"],
   RESOLVED: [],
   DISMISSED: [],
 };
@@ -43,3 +44,14 @@ export async function transitionIncident(
     WHERE id = ${id} AND status = ${from}`);
   return (r.rowCount ?? 0) === 1;
 }
+
+/** Which incident statuses each action may resolve from. */
+export const APPROVE_FROM: readonly IncidentStatus[] = ["PLAN_PROPOSED"];
+export const OVERRIDE_FROM: readonly IncidentStatus[] = ["OPEN", "PLAN_PROPOSED", "ESCALATED"];
+
+/**
+ * Rescue plan state machine (M4):
+ *   PROPOSED -> APPROVED (approve / override) | SUPERSEDED (another plan of the incident was approved)
+ *   REJECTED, APPROVED, SUPERSEDED: final.
+ * Shipment (M4): AT_RISK -> RESCUED when its at-risk pallets moved to a rescue truck.
+ */

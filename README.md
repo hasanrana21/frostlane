@@ -101,21 +101,55 @@ Why zones first: a booking locks zones first and only then reads the truck statu
 - `POST /incidents/:id/propose?planner=local|unsafe-ai`: runs the planner outside any transaction. Then, in one transaction, it locks the incident, re-reads fresh data, validates, and stores each plan as `PROPOSED` or `REJECTED` (with reason codes). A valid plan moves the incident to `PLAN_PROPOSED`. If the local planner finds no valid plan, the incident becomes `ESCALATED` with an `escalationReason`. **A proposed plan reserves no capacity**; that happens at approval time (M4), under zone locks.
 - `GET /incidents`, `GET /incidents/:id` (with plans and `reasonCodes`).
 
-Incident states: `OPEN → PLAN_PROPOSED | ESCALATED`, `ESCALATED → PLAN_PROPOSED`, then `RESOLVED | DISMISSED` (M4). Every change is a conditional `UPDATE ... WHERE status = <expected>` that bumps `version`.
+Incident states: `OPEN → PLAN_PROPOSED | ESCALATED`, `ESCALATED → PLAN_PROPOSED`, then `RESOLVED` (approve: from `PLAN_PROPOSED`; manual override: from `OPEN`, `ESCALATED` or `PLAN_PROPOSED`) or `DISMISSED`. Every change is a conditional `UPDATE ... WHERE status = <expected>` that bumps `version`.
 
 ### Demo scenario B (seeded, relative times)
 
 Around Sylhet (SYL): `T-B-SICK` (in transit, chilled, carries shipment `scenario-b/B-VACCINE-1`, 4 pallets, 180 min spoilage window), `T-B-RESCUE` (same hub, chilled, 10 free) and `T-B-FROZEN` (same hub, frozen only). Send a `COOLING_FAILURE` for `T-B-SICK`, then propose with `local` (valid) or `unsafe-ai` (rejected).
 
+## Approve / override (M4)
+
+Header `X-Operator-Id` is required (no auth, attribution only); it goes into every audit row as `operator:<id>`.
+
+### `POST /incidents/:id/plans/:planId/approve`
+
+Body `{ "expectedVersion": <incident version the dispatcher saw> }`, optional `Idempotency-Key` header. One transaction:
+
+1. Claim the `Idempotency-Key` (table `approval_idempotency_keys`). Same key + same request → the stored 200 response with `Idempotent-Replayed: true`. Same key + different request → 422. A rolled-back attempt stores no key.
+2. Lock in the global order: the involved `truck_zones` (the at-risk zone and the plan's targets, ascending id) → their `trucks` → the incident → the incident's `rescue_plans`.
+3. Optimistic check: version and status (`PLAN_PROPOSED`) must still match → else **409 `REJECTED_CONFLICT`** with `currentVersion`, `currentStatus`, `approvedPlanId`.
+4. Re-run the **same validator** on fresh, locked data → if invalid, **409 `PLAN_STALE`** with reason codes; nothing moves.
+5. Claim: `UPDATE incidents SET status='RESOLVED', version=version+1 WHERE id=? AND version=? AND status=?` (0 rows → 409).
+6. Release the at-risk allocation and its zone's pallets, reserve on the rescue zone(s) with new allocations, plan → `APPROVED`, other proposed plans → `SUPERSEDED`, shipment `AT_RISK → RESCUED`, success audit row. All in the same transaction.
+
+Failed attempts (`REJECTED_CONFLICT`, `PLAN_STALE`, others `FAILED`) are audited in a **separate** transaction, so the record survives the rollback.
+
+### `POST /incidents/:id/override`
+
+Body `{ expectedVersion, targetTruckZoneId, pallets }`: a manual plan (`source = MANUAL`). Same locks and version check, same validator. Invalid → stored as `REJECTED` with an audit row (outcome `REJECTED`) and **422** with reason codes. Valid → approved by exactly the same code as above.
+
+### `GET /audit?incidentId=`
+
+Newest first (max 200): `operator`, `action`, `outcome`, `entityType`, `entityId`, `details`, `occurredAt`.
+
+The partial UNIQUE index `rescue_plans_one_approved_per_incident` (`rescue_plans(incident_id) WHERE status = 'APPROVED'`) is the DB safety net: even if application code had a bug, Postgres refuses a second `APPROVED` plan for the same incident.
+
+### Demo scenario C (seeded, relative times)
+
+Around Khulna (KHL): `T-C-SICK` is already `DEGRADED` and carries `scenario-c/C-INSULIN-1` (4 chilled pallets, 240 min window). Its incident is `PLAN_PROPOSED` with **two valid competing plans**: to `T-C-RESCUE-1` (KHL→CTG, 6 free) and to `T-C-RESCUE-2` (KHL→SYL, 6 free). Two dispatchers can race to approve different plans. `T-C-FROZEN` (frozen only) is there to show a rejected override.
+
 ### Admin / demo
 
-- `GET /admin/invariants`: four SQL checks in one snapshot: (a) no zone over capacity, (b) each zone's `reserved_pallets` equals the sum of its active allocations, (c) no partially allocated shipment, (d) every active allocation on a `DEGRADED` truck has an incident.
+- `GET /admin/invariants`: SQL checks in one snapshot: (a) no zone over capacity, (b) each zone's `reserved_pallets` equals the sum of its active allocations (also after rescues), (c) no partially allocated shipment (`BOOKED`, `AT_RISK`, `RESCUED`), (d) every active allocation on a `DEGRADED` truck has an incident, (e) every `RESOLVED` incident has exactly one `APPROVED` plan, (f) no incident has more than one `APPROVED` plan.
+- `POST /demo/audit-guard-check` (demo only): tries an `UPDATE` and a `DELETE` on `audit_log` inside a transaction that is always rolled back, and reports whether the DB blocked them.
 - `GET /admin/zones`: every zone with truck, route, capacity, reserved and free pallets.
-- `POST /demo/reset` (only when `DEMO_MODE=true`, the compose default): deletes bookings, keys, alerts, incidents and plans child-first (`rescue_plans → incidents → alerts → idempotency_keys → allocations → shipments`) so no foreign key is violated, then restores trucks (status, position, ETA) and zones to their seed values and re-creates the seeded scenario-B shipment. Hubs, trucks and zones are never deleted, so their ids stay stable. `audit_log` has no foreign keys and is never touched.
+- `POST /demo/reset` (only when `DEMO_MODE=true`, the compose default): deletes bookings, keys, alerts, incidents and plans child-first (`rescue_plans → incidents → alerts → idempotency_keys → approval_idempotency_keys → allocations → shipments`) so no foreign key is violated, then restores trucks (status, position, ETA) and zones to their seed values and re-creates the seeded scenario-B shipment and scenario C (shipment, alert, incident, two plans). Hubs, trucks and zones are never deleted, so their ids stay stable. `audit_log` has no foreign keys and is never touched.
 
 ### Assumptions
 
-- No auth: `partnerId` is taken from the request body.
+- No auth: `partnerId` is taken from the request body; `X-Operator-Id` is trusted as given.
+- A shipment becomes `RESCUED` when its at-risk pallets were moved to a rescue truck (it still has active allocations, on the rescue truck).
+- Override takes no `Idempotency-Key`; approve does.
 - Only trucks still at their origin hub can take new bookings (in-transit trucks are skipped).
 - A truck's position for rescue planning is `current_hub_id`, or its origin hub while in transit (we only know the last hub it left).
 

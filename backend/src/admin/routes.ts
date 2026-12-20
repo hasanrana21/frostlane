@@ -5,7 +5,7 @@ import { db } from "../db/client.js";
 type Check = { name: string; ok: boolean; violations: unknown[] };
 
 export async function adminRoutes(app: FastifyInstance): Promise<void> {
-  // All four checks run in one REPEATABLE READ snapshot, so they see the same moment.
+  // All checks run in one REPEATABLE READ snapshot, so they see the same moment.
   app.get("/admin/invariants", async () => {
     const checks = await db.transaction(
       async (tx) => {
@@ -27,7 +27,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
                  COALESCE(SUM(a.pallets) FILTER (WHERE a.status = 'ACTIVE'), 0)::int AS allocated
           FROM shipments s
           LEFT JOIN allocations a ON a.shipment_id = s.id
-          WHERE s.status IN ('BOOKED', 'AT_RISK')
+          WHERE s.status IN ('BOOKED', 'AT_RISK', 'RESCUED')
           GROUP BY s.id
           HAVING s.pallets <> COALESCE(SUM(a.pallets) FILTER (WHERE a.status = 'ACTIVE'), 0)
           ORDER BY s.id`);
@@ -40,12 +40,28 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
           WHERE t.status = 'DEGRADED' AND a.status = 'ACTIVE'
             AND NOT EXISTS (SELECT 1 FROM incidents i WHERE i.allocation_id = a.id)
           ORDER BY a.id`);
+        // (e) every RESOLVED incident has exactly one APPROVED plan.
+        const e = await tx.execute(sql`
+          SELECT i.id AS incident_id,
+                 (SELECT count(*)::int FROM rescue_plans p WHERE p.incident_id = i.id AND p.status = 'APPROVED') AS approved
+          FROM incidents i
+          WHERE i.status = 'RESOLVED'
+            AND (SELECT count(*) FROM rescue_plans p WHERE p.incident_id = i.id AND p.status = 'APPROVED') <> 1
+          ORDER BY i.id`);
+        // (f) no incident has more than one APPROVED plan.
+        const f = await tx.execute(sql`
+          SELECT incident_id, count(*)::int AS approved
+          FROM rescue_plans WHERE status = 'APPROVED'
+          GROUP BY incident_id HAVING count(*) > 1
+          ORDER BY incident_id`);
         const mk = (name: string, rows: unknown[]): Check => ({ name, ok: rows.length === 0, violations: rows });
         return [
           mk("zone_reserved_within_capacity", a.rows),
           mk("zone_reserved_equals_allocations", b.rows),
           mk("no_partially_allocated_shipment", c.rows),
           mk("degraded_truck_allocations_have_incident", d.rows),
+          mk("resolved_incident_has_one_approved_plan", e.rows),
+          mk("at_most_one_approved_plan_per_incident", f.rows),
         ];
       },
       { isolationLevel: "repeatable read", accessMode: "read only" },

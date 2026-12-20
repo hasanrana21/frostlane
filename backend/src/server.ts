@@ -7,6 +7,7 @@ import { bookingRoutes } from "./bookings/routes.js";
 import { adminRoutes } from "./admin/routes.js";
 import { alertRoutes } from "./alerts/routes.js";
 import { incidentRoutes } from "./incidents/routes.js";
+import { approvalRoutes } from "./approvals/routes.js";
 import { demoRoutes } from "./demo/routes.js";
 
 const app = Fastify({ logger: true });
@@ -16,6 +17,7 @@ app.get("/health", async () => ({ status: "ok" }));
 await app.register(bookingRoutes);
 await app.register(alertRoutes);
 await app.register(incidentRoutes);
+await app.register(approvalRoutes);
 await app.register(adminRoutes);
 
 const demoMode = process.env.DEMO_MODE === "true";
