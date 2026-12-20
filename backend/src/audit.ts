@@ -15,6 +15,12 @@ export async function auditSuccess(tx: Tx, row: Omit<AuditRow, "outcome">): Prom
   await tx.insert(auditLog).values({ ...row, outcome: "SUCCESS", details: row.details ?? {} });
 }
 
+// Any outcome, written inside the caller's transaction. Used when a "not ok" result is
+// itself the committed fact (e.g. a rescue plan stored as REJECTED by the validator).
+export async function auditInTx(tx: Tx, row: AuditRow): Promise<void> {
+  await tx.insert(auditLog).values({ ...row, details: row.details ?? {} });
+}
+
 // Failed / conflicting attempts: the business transaction was rolled back, so this
 // runs as its own separate (auto-commit) statement. Never throws.
 export async function auditFailure(row: AuditRow, log?: { error: (o: unknown) => void }): Promise<void> {

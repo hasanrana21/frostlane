@@ -1,7 +1,7 @@
 import { pathToFileURL } from "node:url";
 import { inArray, sql } from "drizzle-orm";
 import { db, pool, type Tx } from "./client.js";
-import { hubs, travelTimes, truckZones, trucks } from "./schema.js";
+import { allocations, hubs, shipments, travelTimes, truckZones, trucks } from "./schema.js";
 
 // Seed is idempotent: every insert is ON CONFLICT DO NOTHING on a natural key,
 // and all times are relative to the DB clock (now() + interval).
@@ -31,7 +31,7 @@ const CHILLED = { kind: "CHILLED" as const, tempMin: 2, tempMax: 8 };
 type ZoneSeed = (typeof FROZEN | typeof CHILLED) & { code: string; capacity: number };
 type TruckSeed = {
   code: string;
-  status: "ACTIVE" | "DISABLED" | "MAINTENANCE";
+  status: "ACTIVE" | "DISABLED" | "MAINTENANCE" | "DEGRADED";
   origin: string;
   destination: string;
   atOrigin: boolean; // false = already in transit (current_hub_id null)
@@ -70,6 +70,36 @@ const TRUCKS: TruckSeed[] = [
     code: "T-SURGE", status: "ACTIVE", origin: "DHK", destination: "KHL", atOrigin: true,
     etaInterval: "5 hours",
     zones: [{ ...CHILLED, code: "Z1", capacity: 10 }],
+  },
+  // ---- Scenario B (rescue), all around Sylhet (SYL) ----
+  // Distressed truck: in transit out of SYL, carries one chilled shipment (seeded below).
+  // Send it a COOLING_FAILURE alert to start the scenario.
+  {
+    code: "T-B-SICK", status: "ACTIVE", origin: "SYL", destination: "DHK", atOrigin: false,
+    etaInterval: "4 hours",
+    zones: [{ ...CHILLED, code: "Z1", capacity: 8 }],
+  },
+  // Nearby rescuer: same hub, compatible chilled zone, plenty of free pallets.
+  {
+    code: "T-B-RESCUE", status: "ACTIVE", origin: "SYL", destination: "CTG", atOrigin: true,
+    etaInterval: "7 hours",
+    zones: [{ ...CHILLED, code: "Z1", capacity: 10 }],
+  },
+  // Frozen-only truck at the same hub: wrong temperature, the validator must reject it.
+  {
+    code: "T-B-FROZEN", status: "ACTIVE", origin: "SYL", destination: "KHL", atOrigin: true,
+    etaInterval: "8 hours",
+    zones: [{ ...FROZEN, code: "Z1", capacity: 12 }],
+  },
+];
+
+// Pre-booked shipments (seeded straight into a zone, the zone's reserved_pallets is raised
+// by the same amount so the invariants hold).
+const SHIPMENTS = [
+  {
+    partnerId: "scenario-b", shipmentRef: "B-VACCINE-1", truck: "T-B-SICK", zone: "Z1",
+    pallets: 4, reqTempMin: 2, reqTempMax: 8, spoilageWindowMinutes: 180,
+    origin: "SYL", destination: "DHK",
   },
 ];
 
@@ -168,6 +198,33 @@ export async function seedInto(tx: Tx, { restore }: { restore: boolean }): Promi
       },
     })
     : zoneInsert.onConflictDoNothing({ target: [truckZones.truckId, truckZones.code] }));
+
+  // Seeded shipments: only allocate when the shipment row is new, so re-running is a no-op.
+  for (const sh of SHIPMENTS) {
+    const [zone] = await tx
+      .select({ id: truckZones.id })
+      .from(truckZones)
+      .where(sql`${truckZones.truckId} = ${truckId.get(sh.truck)!} AND ${truckZones.code} = ${sh.zone}`);
+    const inserted = await tx
+      .insert(shipments)
+      .values({
+        partnerId: sh.partnerId,
+        shipmentRef: sh.shipmentRef,
+        pallets: sh.pallets,
+        reqTempMin: sh.reqTempMin,
+        reqTempMax: sh.reqTempMax,
+        spoilageWindowMinutes: sh.spoilageWindowMinutes,
+        originHubId: hid(sh.origin),
+        destinationHubId: hid(sh.destination),
+      })
+      .onConflictDoNothing({ target: [shipments.partnerId, shipments.shipmentRef] })
+      .returning({ id: shipments.id });
+    if (inserted.length === 0 || !zone) continue;
+    await tx.insert(allocations).values({ shipmentId: inserted[0]!.id, truckZoneId: zone.id, pallets: sh.pallets });
+    await tx.execute(sql`
+      UPDATE truck_zones SET reserved_pallets = reserved_pallets + ${sh.pallets}, updated_at = now()
+      WHERE id = ${zone.id}`);
+  }
 }
 
 // CLI: node dist/db/seed.js

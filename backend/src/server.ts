@@ -5,6 +5,8 @@ import { POOL_MAX } from "./db/client.js";
 import { registerErrorHandler } from "./http/errors.js";
 import { bookingRoutes } from "./bookings/routes.js";
 import { adminRoutes } from "./admin/routes.js";
+import { alertRoutes } from "./alerts/routes.js";
+import { incidentRoutes } from "./incidents/routes.js";
 import { demoRoutes } from "./demo/routes.js";
 
 const app = Fastify({ logger: true });
@@ -12,6 +14,8 @@ registerErrorHandler(app);
 
 app.get("/health", async () => ({ status: "ok" }));
 await app.register(bookingRoutes);
+await app.register(alertRoutes);
+await app.register(incidentRoutes);
 await app.register(adminRoutes);
 
 const demoMode = process.env.DEMO_MODE === "true";

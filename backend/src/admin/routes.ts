@@ -5,7 +5,7 @@ import { db } from "../db/client.js";
 type Check = { name: string; ok: boolean; violations: unknown[] };
 
 export async function adminRoutes(app: FastifyInstance): Promise<void> {
-  // All three checks run in one REPEATABLE READ snapshot, so they see the same moment.
+  // All four checks run in one REPEATABLE READ snapshot, so they see the same moment.
   app.get("/admin/invariants", async () => {
     const checks = await db.transaction(
       async (tx) => {
@@ -31,11 +31,21 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
           GROUP BY s.id
           HAVING s.pallets <> COALESCE(SUM(a.pallets) FILTER (WHERE a.status = 'ACTIVE'), 0)
           ORDER BY s.id`);
+        // (d) every active allocation on a DEGRADED truck has an incident.
+        const d = await tx.execute(sql`
+          SELECT a.id AS allocation_id, z.truck_id
+          FROM allocations a
+          JOIN truck_zones z ON z.id = a.truck_zone_id
+          JOIN trucks t ON t.id = z.truck_id
+          WHERE t.status = 'DEGRADED' AND a.status = 'ACTIVE'
+            AND NOT EXISTS (SELECT 1 FROM incidents i WHERE i.allocation_id = a.id)
+          ORDER BY a.id`);
         const mk = (name: string, rows: unknown[]): Check => ({ name, ok: rows.length === 0, violations: rows });
         return [
           mk("zone_reserved_within_capacity", a.rows),
           mk("zone_reserved_equals_allocations", b.rows),
           mk("no_partially_allocated_shipment", c.rows),
+          mk("degraded_truck_allocations_have_incident", d.rows),
         ];
       },
       { isolationLevel: "repeatable read", accessMode: "read only" },

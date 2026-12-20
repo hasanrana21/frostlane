@@ -8,7 +8,8 @@ import { auditSuccess } from "../audit.js";
  * POST /demo/reset — only registered when DEMO_MODE=true.
  *
  * Restores the scenario: deletes all bookings / alerts / incidents / plans, sets every
- * zone back to reserved_pallets = 0 and restores trucks to their seed state.
+ * zone back to reserved_pallets = 0, restores trucks to their seed state (status back
+ * from DEGRADED, fresh relative ETA) and re-creates the seeded scenario-B shipment.
  *
  * Foreign keys: rows are deleted child-first
  *   rescue_plans -> incidents -> alerts -> idempotency_keys -> allocations -> shipments,
@@ -23,7 +24,9 @@ export async function demoRoutes(app: FastifyInstance): Promise<void> {
       await tx.execute(sql`SELECT pg_advisory_xact_lock(${SEED_LOCK_ID})`);
       // Global lock order: truck_zones -> trucks -> incidents -> rescue_plans.
       await tx.execute(sql`SELECT id FROM truck_zones ORDER BY id FOR UPDATE`);
-      await tx.execute(sql`SELECT id FROM trucks ORDER BY id FOR UPDATE`);
+      // NO KEY UPDATE: we only change non-key columns, and it does not clash with the
+      // KEY SHARE lock a concurrent alert insert holds on its truck (no deadlock).
+      await tx.execute(sql`SELECT id FROM trucks ORDER BY id FOR NO KEY UPDATE`);
       await tx.execute(sql`SELECT id FROM incidents ORDER BY id FOR UPDATE`);
       await tx.execute(sql`SELECT id FROM rescue_plans ORDER BY id FOR UPDATE`);
 

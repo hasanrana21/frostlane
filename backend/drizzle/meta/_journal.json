@@ -15,6 +15,13 @@
       "when": 1797629645490,
       "tag": "0001_audit_log_append_only",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797760129032,
+      "tag": "0002_m3_alerts_incidents",
+      "breakpoints": true
     }
   ]
 }

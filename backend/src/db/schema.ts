@@ -17,7 +17,8 @@ import {
 
 // ---------- Enums ----------
 
-export const truckStatus = pgEnum("truck_status", ["ACTIVE", "DISABLED", "MAINTENANCE"]);
+// DEGRADED = cooling failed; the truck takes no new bookings and is not a rescue candidate.
+export const truckStatus = pgEnum("truck_status", ["ACTIVE", "DISABLED", "MAINTENANCE", "DEGRADED"]);
 export const zoneKind = pgEnum("zone_kind", ["FROZEN", "CHILLED"]);
 export const shipmentStatus = pgEnum("shipment_status", [
   "BOOKED",
@@ -27,7 +28,15 @@ export const shipmentStatus = pgEnum("shipment_status", [
 ]);
 export const allocationStatus = pgEnum("allocation_status", ["ACTIVE", "RELEASED"]);
 export const alertType = pgEnum("alert_type", ["COOLING_FAILURE", "DELAY"]);
-export const incidentStatus = pgEnum("incident_status", ["OPEN", "RESOLVED", "DISMISSED"]);
+// State machine (see src/incidents/state.ts):
+//   OPEN -> PLAN_PROPOSED | ESCALATED, ESCALATED -> PLAN_PROPOSED, ... -> RESOLVED | DISMISSED (M4).
+export const incidentStatus = pgEnum("incident_status", [
+  "OPEN",
+  "RESOLVED",
+  "DISMISSED",
+  "PLAN_PROPOSED",
+  "ESCALATED",
+]);
 export const planSource = pgEnum("plan_source", ["PLANNER", "MANUAL"]);
 export const planStatus = pgEnum("plan_status", [
   "PROPOSED",
@@ -190,6 +199,8 @@ export const alerts = pgTable("alerts", {
     .references(() => trucks.id),
   type: alertType("type").notNull(),
   payload: jsonb("payload").notNull().default({}),
+  // Response of the first successful ingest; a duplicate eventId replays it.
+  result: jsonb("result"),
   receivedAt: tsz("received_at").notNull().defaultNow(),
 });
 
@@ -205,16 +216,19 @@ export const incidents = pgTable(
       .references(() => allocations.id),
     status: incidentStatus("status").notNull().default("OPEN"),
     version: integer("version").notNull().default(1),
-    deadlineAt: tsz("deadline_at").notNull(),
+    deadlineAt: tsz("deadline_at").notNull(), // spoilage deadline
+    escalationReason: text("escalation_reason"),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
     closedAt: tsz("closed_at"),
   },
   (t) => [
-    // Only one OPEN incident per allocation; closed ones may pile up.
-    uniqueIndex("incidents_one_open_per_allocation")
+    // Only one not-closed incident (OPEN / PLAN_PROPOSED / ESCALATED) per allocation;
+    // closed ones (RESOLVED / DISMISSED) may pile up. Written with the OLD enum values only,
+    // because Postgres cannot use an enum value in the same transaction that added it.
+    uniqueIndex("incidents_one_active_per_allocation")
       .on(t.allocationId)
-      .where(sql`status = 'OPEN'`),
+      .where(sql`status NOT IN ('RESOLVED', 'DISMISSED')`),
   ],
 );
 

@@ -69,16 +69,55 @@ Rejections are written to `audit_log` in a separate transaction. Deadlocks (`40P
 
 **Lock order** (every transaction): `truck_zones` (ascending id) → `trucks` → `incidents` → `rescue_plans`. The idempotency key insert happens before any of these, and each transaction claims exactly one key, so a transaction waiting on a key never holds a zone lock (no deadlock cycle).
 
+## Alerts & rescue planning (M3)
+
+### `POST /alerts` (IoT webhook)
+
+```json
+{ "eventId": "evt-123", "truckId": 7, "type": "COOLING_FAILURE" }
+{ "eventId": "evt-124", "truckId": 7, "type": "DELAY", "delayMinutes": 90 }
+```
+
+One transaction:
+
+1. Insert the alert (`event_id` UNIQUE, `ON CONFLICT DO NOTHING`). A duplicate `eventId` returns the stored result (`200`, `Idempotent-Replayed: true`), not an error.
+2. Lock all of the truck's `truck_zones` (`FOR UPDATE`, ascending id), **then** the truck (`FOR NO KEY UPDATE`).
+3. `COOLING_FAILURE`: `UPDATE trucks SET status = 'DEGRADED' WHERE id = ? AND status = 'ACTIVE'`. `DELAY`: `eta_at += delayMinutes`.
+4. Read the active allocations **after** the locks. `COOLING_FAILURE`: all of them. `DELAY`: only those where the new `eta_at > now() + spoilage_window_minutes`.
+5. One incident per allocation: `INSERT ... ON CONFLICT DO NOTHING` on the partial unique index `incidents_one_active_per_allocation` (`WHERE status NOT IN ('RESOLVED','DISMISSED')`). `deadline_at = alert time + spoilage_window_minutes`. Shipments go `BOOKED → AT_RISK`.
+6. Audit row in the same transaction.
+
+Why zones first: a booking locks zones first and only then reads the truck status. So a booking and an alert on the same truck queue up on the same rows. Either the booking commits first and the alert sees its allocation, or the alert commits first and the booking sees `DEGRADED` and is rejected.
+
+### Planners and validator
+
+- `RescuePlanner.propose(context) → unknown`. The output is **untrusted**.
+- `LocalScorerPlanner` (`?planner=local`): no external API. It looks at other `ACTIVE` trucks with a zone that fits the temperature rule, has enough free pallets and can arrive in time. Score = travel + 15 min transfer + 60 per extra truck − min(spare pallets, 10); lower is better. For now it only proposes single-truck plans.
+- `UnsafeAiSimulator` (`?planner=unsafe-ai`): deliberately returns bad plans (a nearby wrong-temperature zone, and an overfilled zone) to prove that the validator catches them.
+- Validator (pure, deterministic): the output is first Zod-parsed for shape (malformed → `502 PLANNER_OUTPUT_INVALID`), then each plan is checked. Reason codes: `TEMP_MISMATCH`, `INSUFFICIENT_CAPACITY`, `DEADLINE_MISSED` (travel(rescue hub → distressed hub) + 15 > minutes left), `TRUCK_INACTIVE`, plus two safety codes, `UNKNOWN_ZONE` and `PALLET_COUNT_MISMATCH`.
+
+### Incident endpoints
+
+- `POST /incidents/:id/propose?planner=local|unsafe-ai`: runs the planner outside any transaction. Then, in one transaction, it locks the incident, re-reads fresh data, validates, and stores each plan as `PROPOSED` or `REJECTED` (with reason codes). A valid plan moves the incident to `PLAN_PROPOSED`. If the local planner finds no valid plan, the incident becomes `ESCALATED` with an `escalationReason`. **A proposed plan reserves no capacity**; that happens at approval time (M4), under zone locks.
+- `GET /incidents`, `GET /incidents/:id` (with plans and `reasonCodes`).
+
+Incident states: `OPEN → PLAN_PROPOSED | ESCALATED`, `ESCALATED → PLAN_PROPOSED`, then `RESOLVED | DISMISSED` (M4). Every change is a conditional `UPDATE ... WHERE status = <expected>` that bumps `version`.
+
+### Demo scenario B (seeded, relative times)
+
+Around Sylhet (SYL): `T-B-SICK` (in transit, chilled, carries shipment `scenario-b/B-VACCINE-1`, 4 pallets, 180 min spoilage window), `T-B-RESCUE` (same hub, chilled, 10 free) and `T-B-FROZEN` (same hub, frozen only). Send a `COOLING_FAILURE` for `T-B-SICK`, then propose with `local` (valid) or `unsafe-ai` (rejected).
+
 ### Admin / demo
 
-- `GET /admin/invariants`: three SQL checks in one snapshot: no zone over capacity, each zone's `reserved_pallets` equals the sum of its active allocations, no partially allocated shipment.
+- `GET /admin/invariants`: four SQL checks in one snapshot: (a) no zone over capacity, (b) each zone's `reserved_pallets` equals the sum of its active allocations, (c) no partially allocated shipment, (d) every active allocation on a `DEGRADED` truck has an incident.
 - `GET /admin/zones`: every zone with truck, route, capacity, reserved and free pallets.
-- `POST /demo/reset` (only when `DEMO_MODE=true`, the compose default): deletes bookings, keys, alerts, incidents and plans child-first (`rescue_plans → incidents → alerts → idempotency_keys → allocations → shipments`) so no foreign key is violated, then restores trucks and zones to their seed values. Hubs, trucks and zones are never deleted, so their ids stay stable. `audit_log` has no foreign keys and is never touched.
+- `POST /demo/reset` (only when `DEMO_MODE=true`, the compose default): deletes bookings, keys, alerts, incidents and plans child-first (`rescue_plans → incidents → alerts → idempotency_keys → allocations → shipments`) so no foreign key is violated, then restores trucks (status, position, ETA) and zones to their seed values and re-creates the seeded scenario-B shipment. Hubs, trucks and zones are never deleted, so their ids stay stable. `audit_log` has no foreign keys and is never touched.
 
 ### Assumptions
 
 - No auth: `partnerId` is taken from the request body.
 - Only trucks still at their origin hub can take new bookings (in-transit trucks are skipped).
+- A truck's position for rescue planning is `current_hub_id`, or its origin hub while in transit (we only know the last hub it left).
 
 ## Tests
 

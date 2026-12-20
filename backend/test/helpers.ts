@@ -26,6 +26,7 @@ export type Zone = {
   free: number;
   truckId: number;
   truckCode: string;
+  truckStatus: string;
   originHubId: number;
   originCode: string;
   destinationHubId: number;
@@ -55,3 +56,20 @@ export async function invariants(): Promise<{ ok: boolean; checks: Array<{ name:
 }
 
 export const CHILLED = { reqTempMin: 2, reqTempMax: 8 };
+
+export async function truck(code: string): Promise<{ id: number; status: string; zones: Zone[] }> {
+  const zs = (await zones()).filter((z) => z.truckCode === code);
+  if (zs.length === 0) throw new Error(`unknown truck ${code}`);
+  return { id: zs[0]!.truckId, status: zs[0]!.truckStatus, zones: zs };
+}
+
+export async function incidentsForTruck(truckId: number): Promise<any[]> {
+  const r = await api<{ incidents: any[] }>("GET", "/incidents");
+  return r.body.incidents.filter((i) => i.truckId === truckId);
+}
+
+export function checkOf(inv: { checks: Array<{ name: string; ok: boolean }> }, name: string) {
+  const c = inv.checks.find((x) => x.name === name);
+  if (!c) throw new Error(`no invariant check named ${name}`);
+  return c;
+}
