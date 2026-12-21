@@ -143,7 +143,22 @@ Around Khulna (KHL): `T-C-SICK` is already `DEGRADED` and carries `scenario-c/C-
 - `GET /admin/invariants`: SQL checks in one snapshot: (a) no zone over capacity, (b) each zone's `reserved_pallets` equals the sum of its active allocations (also after rescues), (c) no partially allocated shipment (`BOOKED`, `AT_RISK`, `RESCUED`), (d) every active allocation on a `DEGRADED` truck has an incident, (e) every `RESOLVED` incident has exactly one `APPROVED` plan, (f) no incident has more than one `APPROVED` plan.
 - `POST /demo/audit-guard-check` (demo only): tries an `UPDATE` and a `DELETE` on `audit_log` inside a transaction that is always rolled back, and reports whether the DB blocked them.
 - `GET /admin/zones`: every zone with truck, route, capacity, reserved and free pallets.
+- `GET /admin/allocations`: read-only list of what is loaded right now (active allocations with partner, shipment ref, zone and pallets). The Capacity board uses it for each truck's "Load" list.
 - `POST /demo/reset` (only when `DEMO_MODE=true`, the compose default): deletes bookings, keys, alerts, incidents and plans child-first (`rescue_plans → incidents → alerts → idempotency_keys → approval_idempotency_keys → allocations → shipments`) so no foreign key is violated, then restores trucks (status, position, ETA) and zones to their seed values and re-creates the seeded scenario-B shipment and scenario C (shipment, alert, incident, two plans). Hubs, trucks and zones are never deleted, so their ids stay stable. `audit_log` has no foreign keys and is never touched.
+
+### Demo simulators (M5, only when `DEMO_MODE=true`)
+
+Each simulator fires its requests with Fastify `app.inject()`, so they go through the real routes, Zod validation, error handler and transactions (no separate code path).
+
+- `POST /demo/flash-surge` `{ count: 1..100, pallets: 1..10 }`: `count` parallel bookings, each with its own `shipmentRef` and key, on the `T-SURGE` route (DHK→KHL, one chilled 10-pallet zone). Returns `succeeded`, `rejected`, `errors`, `palletsBooked`, the zone's `capacity / reservedBefore / reservedAfter`, `oversold` and the `/admin/invariants` result.
+- `POST /demo/retry-storm` `{ count: 2..100 }`: the same booking body with the same `Idempotency-Key`, `count` times in parallel (DHK→CTG, 1 chilled pallet). Returns `requests`, `bookingsCreated` (expect 1), `replays`, `otherStatuses`, `distinctResponses` (expect 1; compared with sorted keys because `jsonb` reorders them), plus `routeFreeBefore` and `capacityRejected`. If the route is already full, every request is a correct 409 `INSUFFICIENT_CAPACITY` and no key is stored, so there are no replays; reset first to see the race.
+- `POST /demo/dual-approve` `{ incidentId }`: operators `ops-A` and `ops-B` approve two DIFFERENT `PROPOSED` plans of the incident in parallel with the same `expectedVersion`. Returns both attempts (status + body), the `winner` and the new audit rows. Fewer than two proposed plans → `409 NEED_TWO_PROPOSED_PLANS`. Scenario C is the ready-made target.
+
+**Why server-side:** a browser opens only about 6 HTTP/1.1 connections per host, so "50 parallel requests" from the browser would actually arrive 6 at a time and never race. Inside the server all of them hit the DB pool at the same moment.
+
+## Operations console (M5)
+
+Vue 3 single page at http://localhost:8080 (tabs: Capacity, Booking, Simulators, Incidents, Audit). It calls the API through the relative path `/api` (nginx proxies it in Docker, Vite proxies it in `npm run dev`). Lists poll every 2 s and pause while the browser tab is hidden. The operator name is stored in `localStorage` and sent as `X-Operator-Id`. Hubs have no endpoint of their own; the booking form builds its hub list from `/admin/zones`.
 
 ### Assumptions
 
