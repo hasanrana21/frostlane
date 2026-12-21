@@ -1,9 +1,54 @@
+import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { sql } from "drizzle-orm";
+import { z } from "zod";
 import { runTx } from "../db/tx.js";
 import { pool } from "../db/client.js";
 import { SEED_LOCK_ID, seedInto } from "../db/seed.js";
 import { auditSuccess } from "../audit.js";
+import { AppError, parseInput } from "../http/errors.js";
+
+// ---- Simulator helpers -------------------------------------------------------------
+// Every simulated request goes through app.inject(): the real route, Zod validation,
+// error handler and transaction. There is no second code path for the demo.
+// They run server-side because a browser opens only ~6 connections per host, so
+// "50 parallel requests" from a browser would really arrive 6 at a time.
+
+type Injected = { status: number; headers: Record<string, unknown>; body: any };
+
+type ZoneRow = {
+  zoneId: number; zoneCode: string; capacity: number; reserved: number; free: number;
+  tempMin: number; tempMax: number; truckId: number; truckCode: string;
+  truckStatus: string; currentHubId: number | null;
+  originHubId: number; originCode: string; destinationHubId: number; destinationCode: string;
+};
+
+const SURGE_TRUCK = "T-SURGE";
+const CHILLED = { reqTempMin: 2, reqTempMax: 8 };
+
+const FlashSurgeBody = z
+  .object({ count: z.number().int().min(1).max(100).default(20), pallets: z.number().int().min(1).max(10).default(1) })
+  .strict();
+const RetryStormBody = z.object({ count: z.number().int().min(2).max(100).default(20) }).strict();
+const DualApproveBody = z.object({ incidentId: z.number().int().positive() }).strict();
+
+/** JSON with object keys sorted: a replay comes back from jsonb with a different key order. */
+function canonical(v: unknown): string {
+  if (Array.isArray(v)) return `[${v.map(canonical).join(",")}]`;
+  if (v && typeof v === "object") {
+    const entries = Object.entries(v as Record<string, unknown>).sort(([a], [b]) => a.localeCompare(b));
+    return `{${entries.map(([k, x]) => `${JSON.stringify(k)}:${canonical(x)}`).join(",")}}`;
+  }
+  return JSON.stringify(v);
+}
+
+const runId = () => randomUUID().slice(0, 8);
+
+function countBy(items: string[]): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const i of items) out[i] = (out[i] ?? 0) + 1;
+  return out;
+}
 
 /**
  * POST /demo/reset — only registered when DEMO_MODE=true.
@@ -20,6 +65,199 @@ import { auditSuccess } from "../audit.js";
  * so it is never touched: old audit rows stay as history even if they mention deleted ids.
  */
 export async function demoRoutes(app: FastifyInstance): Promise<void> {
+  const call = async (
+    method: "GET" | "POST",
+    url: string,
+    payload?: unknown,
+    headers: Record<string, string> = {},
+  ): Promise<Injected> => {
+    const res = await app.inject({ method, url, payload: payload as never, headers });
+    let body: unknown = undefined;
+    try {
+      body = res.body ? JSON.parse(res.body) : undefined;
+    } catch {
+      body = res.body;
+    }
+    return { status: res.statusCode, headers: res.headers, body };
+  };
+
+  const allZones = async (): Promise<ZoneRow[]> => {
+    const r = await call("GET", "/admin/zones");
+    if (r.status !== 200) throw new AppError(500, "INTERNAL", "Could not read zones");
+    return r.body.zones as ZoneRow[];
+  };
+
+  const hubId = (zones: ZoneRow[], code: string): number => {
+    for (const z of zones) {
+      if (z.originCode === code) return z.originHubId;
+      if (z.destinationCode === code) return z.destinationHubId;
+    }
+    throw new AppError(500, "INTERNAL", `Hub ${code} not found`);
+  };
+
+  /**
+   * POST /demo/flash-surge: `count` parallel bookings for the scenario truck T-SURGE
+   * (DHK->KHL, the only chilled truck on that route). Each has its own shipmentRef and key.
+   */
+  app.post("/demo/flash-surge", async (req) => {
+    const { count, pallets } = parseInput(FlashSurgeBody, req.body ?? {}, "flash-surge request");
+    const before = (await allZones()).filter((z) => z.truckCode === SURGE_TRUCK);
+    const zone = before[0];
+    if (!zone) throw new AppError(404, "SCENARIO_NOT_FOUND", `Truck ${SURGE_TRUCK} not found`);
+
+    const run = runId();
+    const results = await Promise.all(
+      Array.from({ length: count }, (_, i) =>
+        call(
+          "POST",
+          "/bookings",
+          {
+            partnerId: "demo-surge",
+            shipmentRef: `surge-${run}-${i + 1}`,
+            pallets,
+            ...CHILLED,
+            spoilageWindowMinutes: 600,
+            originHubId: zone.originHubId,
+            destinationHubId: zone.destinationHubId,
+          },
+          { "idempotency-key": `surge-${run}-${i + 1}` },
+        ),
+      ),
+    );
+
+    const after = (await allZones()).filter((z) => z.truckCode === SURGE_TRUCK);
+    const succeeded = results.filter((r) => r.status === 201);
+    const rejected = results.filter((r) => r.status === 409 && r.body?.error === "INSUFFICIENT_CAPACITY");
+    const errors = results.filter((r) => r.status !== 201 && !rejected.includes(r));
+    const capacity = after.reduce((s, z) => s + z.capacity, 0);
+    const reservedAfter = after.reduce((s, z) => s + z.reserved, 0);
+    const invariants = (await call("GET", "/admin/invariants")).body;
+
+    return {
+      runId: run,
+      truckCode: SURGE_TRUCK,
+      route: `${zone.originCode}->${zone.destinationCode}`,
+      requests: count,
+      palletsPerRequest: pallets,
+      succeeded: succeeded.length,
+      rejected: rejected.length,
+      errors: countBy(errors.map((r) => `${r.status} ${r.body?.error ?? "UNKNOWN"}`)),
+      palletsBooked: succeeded.reduce((s, r) => s + (r.body?.pallets ?? 0), 0),
+      zone: {
+        capacity,
+        reservedBefore: before.reduce((s, z) => s + z.reserved, 0),
+        reservedAfter,
+      },
+      oversold: reservedAfter > capacity,
+      invariants,
+    };
+  });
+
+  /**
+   * POST /demo/retry-storm: the SAME booking (same body, same Idempotency-Key) sent `count`
+   * times in parallel. Exactly one booking must be created; the rest are replays.
+   */
+  app.post("/demo/retry-storm", async (req) => {
+    const { count } = parseInput(RetryStormBody, req.body ?? {}, "retry-storm request");
+    const zones = await allZones();
+    const run = runId();
+    const key = `retry-${run}`;
+    const payload = {
+      partnerId: "demo-retry",
+      shipmentRef: `retry-${run}`,
+      pallets: 1,
+      ...CHILLED,
+      spoilageWindowMinutes: 600,
+      originHubId: hubId(zones, "DHK"),
+      destinationHubId: hubId(zones, "CTG"),
+    };
+    // Free chilled space a DHK -> CTG booking could use right now (same rules as booking:
+    // truck ACTIVE, still at its origin hub, zone temperature fits). 0 means "route full".
+    const routeFreeBefore = zones
+      .filter(
+        (z) =>
+          z.originHubId === payload.originHubId &&
+          z.destinationHubId === payload.destinationHubId &&
+          z.truckStatus === "ACTIVE" &&
+          z.currentHubId === z.originHubId &&
+          z.tempMin >= CHILLED.reqTempMin &&
+          z.tempMax <= CHILLED.reqTempMax,
+      )
+      .reduce((s, z) => s + z.free, 0);
+    const results = await Promise.all(
+      Array.from({ length: count }, () => call("POST", "/bookings", payload, { "idempotency-key": key })),
+    );
+
+    const ok = results.filter((r) => r.status === 200 || r.status === 201);
+    const created = results.filter((r) => r.status === 201);
+    const replays = results.filter((r) => r.status === 200 && r.headers["idempotent-replayed"] === "true");
+    const others = results.filter((r) => r.status !== 200 && r.status !== 201);
+    return {
+      runId: run,
+      idempotencyKey: key,
+      requests: count,
+      route: "DHK → CTG",
+      routeFreeBefore,
+      capacityRejected: others.filter((r) => r.status === 409 && r.body?.error === "INSUFFICIENT_CAPACITY").length,
+      bookingsCreated: created.length,
+      replays: replays.length,
+      otherStatuses: countBy(others.map((r) => `${r.status} ${r.body?.error ?? "UNKNOWN"}`)),
+      distinctResponses: new Set(ok.map((r) => canonical(r.body))).size,
+      shipmentId: (created[0] ?? ok[0])?.body?.shipmentId ?? null,
+    };
+  });
+
+  /**
+   * POST /demo/dual-approve: two operators (ops-A, ops-B) approve two DIFFERENT valid plans
+   * of the same incident at the same time, both with the version they saw. One must win,
+   * the other gets 409.
+   */
+  app.post("/demo/dual-approve", async (req) => {
+    const { incidentId } = parseInput(DualApproveBody, req.body ?? {}, "dual-approve request");
+    const inc = await call("GET", `/incidents/${incidentId}`);
+    if (inc.status !== 200) {
+      throw new AppError(inc.status, inc.body?.error ?? "INCIDENT_NOT_FOUND", inc.body?.message ?? "Incident not found");
+    }
+    const plans = (inc.body.plans as Array<{ id: number; status: string }>).filter((p) => p.status === "PROPOSED");
+    if (plans.length < 2) {
+      throw new AppError(409, "NEED_TWO_PROPOSED_PLANS", "The incident needs at least two PROPOSED plans", {
+        incidentId,
+        proposedPlans: plans.length,
+        incidentStatus: inc.body.status,
+      });
+    }
+    const version = inc.body.version as number;
+    const auditBefore = (await call("GET", `/audit?incidentId=${incidentId}`)).body.entries as Array<{ id: number }>;
+    const lastId = auditBefore.reduce((m, e) => Math.max(m, Number(e.id)), 0);
+
+    const run = runId();
+    const contenders = [
+      { operator: "ops-A", planId: plans[0]!.id },
+      { operator: "ops-B", planId: plans[1]!.id },
+    ];
+    const attempts = await Promise.all(
+      contenders.map(async (c) => {
+        const r = await call(
+          "POST",
+          `/incidents/${incidentId}/plans/${c.planId}/approve`,
+          { expectedVersion: version },
+          { "x-operator-id": c.operator, "idempotency-key": `dual-${run}-${c.operator}` },
+        );
+        return { ...c, status: r.status, body: r.body };
+      }),
+    );
+
+    const auditAfter = (await call("GET", `/audit?incidentId=${incidentId}`)).body.entries as Array<{ id: number }>;
+    const win = attempts.find((a) => a.status === 200);
+    return {
+      incidentId,
+      expectedVersion: version,
+      attempts,
+      winner: win ? { operator: win.operator, planId: win.planId } : null,
+      auditRows: auditAfter.filter((e) => Number(e.id) > lastId).reverse(),
+    };
+  });
+
   app.post("/demo/reset", async () => {
     await runTx(async (tx) => {
       // Serialize with other resets / the startup seed.
