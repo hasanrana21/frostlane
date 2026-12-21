@@ -86,4 +86,20 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
       ORDER BY z.id`);
     return { zones: res.rows };
   });
+
+  // Read-only: what is loaded on each truck right now (active allocations with the
+  // shipment's partner and reference). Used by the console's truck details.
+  app.get("/admin/allocations", async () => {
+    const res = await db.execute(sql`
+      SELECT a.id AS "allocationId", a.pallets,
+             z.id AS "zoneId", z.code AS "zoneCode", z.truck_id AS "truckId",
+             s.id AS "shipmentId", s.partner_id AS "partnerId", s.shipment_ref AS "shipmentRef",
+             s.status AS "shipmentStatus", s.pallets AS "shipmentPallets"
+      FROM allocations a
+      JOIN truck_zones z ON z.id = a.truck_zone_id
+      JOIN shipments s ON s.id = a.shipment_id
+      WHERE a.status = 'ACTIVE'
+      ORDER BY z.truck_id, z.id, a.id`);
+    return { allocations: res.rows };
+  });
 }
