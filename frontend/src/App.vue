@@ -1,36 +1,35 @@
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
+import { ref } from "vue";
+import AuditPanel from "./components/AuditPanel.vue";
+import BookingPanel from "./components/BookingPanel.vue";
+import CapacityBoard from "./components/CapacityBoard.vue";
+import IncidentsPanel from "./components/IncidentsPanel.vue";
+import SimulatorsPanel from "./components/SimulatorsPanel.vue";
+import TabNav, { type TabId } from "./components/TabNav.vue";
+import TopBar from "./components/TopBar.vue";
 
-const backend = ref<"checking" | "ok" | "down">("checking");
-
-onMounted(async () => {
-  try {
-    const res = await fetch("/api/health");
-    const body = await res.json();
-    backend.value = body.status === "ok" ? "ok" : "down";
-  } catch {
-    backend.value = "down";
-  }
-});
+const tabs: Array<{ id: TabId; label: string }> = [
+  { id: "capacity", label: "Capacity" },
+  { id: "booking", label: "Booking" },
+  { id: "simulators", label: "Simulators" },
+  { id: "incidents", label: "Incidents" },
+  { id: "audit", label: "Audit" },
+];
+// Single page: the active screen is just a ref (no router). Only the active screen is
+// mounted, so only its data is polled.
+const tab = ref<TabId>("capacity");
 </script>
 
 <template>
-  <main class="min-h-screen flex items-center justify-center bg-slate-100">
-    <div class="rounded-xl bg-white p-8 shadow text-center space-y-3">
-      <h1 class="text-3xl font-bold text-sky-700">Hello from Frostlane</h1>
-      <p class="text-slate-600">Cold-chain pallet booking console</p>
-      <p class="text-sm">
-        backend:
-        <span
-          :class="{
-            'text-emerald-600': backend === 'ok',
-            'text-red-600': backend === 'down',
-            'text-slate-400': backend === 'checking',
-          }"
-          class="font-semibold"
-          >{{ backend }}</span
-        >
-      </p>
-    </div>
-  </main>
+  <div class="min-h-screen bg-slate-50 text-slate-900">
+    <TopBar />
+    <TabNav v-model="tab" :tabs="tabs" />
+    <main :id="`panel-${tab}`" role="tabpanel" :aria-labelledby="`tab-${tab}`" class="mx-auto max-w-6xl px-4 py-4">
+      <CapacityBoard v-if="tab === 'capacity'" />
+      <BookingPanel v-else-if="tab === 'booking'" />
+      <SimulatorsPanel v-else-if="tab === 'simulators'" />
+      <IncidentsPanel v-else-if="tab === 'incidents'" />
+      <AuditPanel v-else />
+    </main>
+  </div>
 </template>
