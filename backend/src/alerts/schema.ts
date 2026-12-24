@@ -1,8 +1,9 @@
 import { z } from "zod";
+import { dbId } from "../http/ids.js";
 
 const base = {
   eventId: z.string().trim().min(1).max(200),
-  truckId: z.number().int().positive(),
+  truckId: dbId,
 };
 
 // One schema per alert type: COOLING_FAILURE has no delay, DELAY must carry delayMinutes.

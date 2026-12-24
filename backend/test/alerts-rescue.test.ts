@@ -42,6 +42,25 @@ async function scenarioBIncident() {
 }
 
 describe("POST /alerts", () => {
+  it("same eventId with a different body -> 422, the first alert is untouched", async () => {
+    const sick = await truck("T-B-SICK");
+    expect((await coolingFailure(sick.id, "reuse-1")).status).toBe(201);
+    const r = await api("POST", "/alerts", { eventId: "reuse-1", truckId: sick.id, type: "DELAY", delayMinutes: 30 });
+    expect(r.status).toBe(422);
+    expect(r.body.error).toBe("EVENT_ID_REUSED");
+    expect((await coolingFailure(sick.id, "reuse-1")).status).toBe(200);
+  });
+
+  it("DELAY: a short delay is harmless, one past the spoilage window opens an incident", async () => {
+    const sick = await truck("T-B-SICK");
+    const delay = (eventId: string, delayMinutes: number) =>
+      api("POST", "/alerts", { eventId, truckId: sick.id, type: "DELAY", delayMinutes });
+    expect((await delay("d-1", 5)).body.createdIncidentIds).toEqual([]);
+    const long = await delay("d-2", 90);
+    expect(long.body.createdIncidentIds).toHaveLength(1);
+    expect(long.body.truckStatus).toBe("ACTIVE");
+  });
+
   it("1. duplicate eventId sent 10x in parallel -> one alert, one incident", async () => {
     const sick = await truck("T-B-SICK");
     const results = await Promise.all(Array.from({ length: 10 }, () => coolingFailure(sick.id, "dup-evt-1")));
@@ -197,11 +216,10 @@ describe("rescue planning", () => {
   });
 
   it("7. no feasible rescue -> incident ESCALATED", async () => {
-    // 10-minute spoilage window: nobody can arrive + transfer (15 min) in time.
-    await book({ destinationHubId: hub.KHL, spoilageWindowMinutes: 10 });
-    const surge = await truck("T-SURGE");
-    const a = await coolingFailure(surge.id);
-    const incidentId = a.body.createdIncidentIds[0];
+    // Fill T-B-RESCUE, the only chilled truck close enough: every other one needs 4 h or
+    // more to reach Sylhet and the cargo has 3 h left.
+    await book({ originHubId: hub.SYL, destinationHubId: hub.CTG, pallets: 10 });
+    const incidentId = await scenarioBIncident();
 
     const r = await api("POST", `/incidents/${incidentId}/propose?planner=local`);
     console.log("escalation:", r.body.incidentStatus, "-", r.body.escalationReason);

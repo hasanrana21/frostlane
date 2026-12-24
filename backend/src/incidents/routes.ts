@@ -1,10 +1,11 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { AppError, parseInput as parse } from "../http/errors.js";
+import { dbIdParam } from "../http/ids.js";
 import { auditFailure } from "../audit.js";
 import { getIncident, listIncidents, proposeRescue } from "./service.js";
 
-const IdParam = z.object({ id: z.coerce.number().int().positive() });
+const IdParam = z.object({ id: dbIdParam });
 const ProposeQuery = z.object({ planner: z.enum(["local", "unsafe-ai"]).default("local") });
 
 export async function incidentRoutes(app: FastifyInstance): Promise<void> {

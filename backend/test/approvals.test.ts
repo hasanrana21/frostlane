@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { CHILLED, api, hubIds, invariants, reset, truck, zones } from "./helpers.js";
+import { CHILLED, api, hubIds, incidentsForTruck, invariants, reset, truck, zones } from "./helpers.js";
 
 let hub: Record<string, number>;
 
@@ -211,5 +211,19 @@ describe("approve / override", () => {
     expect(r.body.update.blocked).toBe(true);
     expect(r.body.delete.blocked).toBe(true);
     expect(r.body.ok).toBe(true);
+  });
+
+  it("operator name in Bangla (URL-encoded header) is stored readable; audit can be filtered by group", async () => {
+    const sick = await truck("T-C-SICK");
+    const inc = (await incidentsForTruck(sick.id))[0];
+    const detail = (await api("GET", `/incidents/${inc.id}`)).body;
+    const r = await api("POST", `/incidents/${inc.id}/plans/${detail.plans[0].id}/approve`,
+      { expectedVersion: detail.version }, { "x-operator-id": encodeURIComponent("রানা") });
+    expect(r.status).toBe(200);
+    expect(r.body.approvedBy).toBe("রানা");
+
+    const rescues = (await api("GET", `/audit?incidentId=${inc.id}&group=rescues`)).body.entries;
+    expect(rescues[0].operator).toBe("operator:রানা");
+    expect((await api("GET", `/audit?incidentId=${inc.id}&group=bookings`)).body.entries).toEqual([]);
   });
 });

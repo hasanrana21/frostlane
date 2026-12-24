@@ -14,8 +14,22 @@ import {
 } from "./schema.js";
 import { approvePlan, overridePlan } from "./service.js";
 
+/**
+ * HTTP headers can only carry Latin characters, so the console sends the name URL-encoded
+ * ("রানা" -> "%E0%A6%B0..."). A plain name sent by any other client is used as it is.
+ */
+function rawOperator(req: FastifyRequest): string | undefined {
+  const h = req.headers["x-operator-id"];
+  if (typeof h !== "string") return undefined;
+  try {
+    return decodeURIComponent(h);
+  } catch {
+    return h; // not URL-encoded, e.g. "50%"
+  }
+}
+
 function operatorOf(req: FastifyRequest): string {
-  return parseInput(OperatorHeader, req.headers["x-operator-id"], "X-Operator-Id header");
+  return parseInput(OperatorHeader, rawOperator(req), "X-Operator-Id header");
 }
 
 /** Outcome of a failed attempt, for the audit row written in a SEPARATE transaction. */
@@ -35,8 +49,7 @@ async function auditAttemptFailure(
   extra: Record<string, unknown>,
 ): Promise<void> {
   const params = req.params as Record<string, unknown>;
-  const rawOp = req.headers["x-operator-id"];
-  const operator = typeof rawOp === "string" && rawOp.trim() ? rawOp.trim().slice(0, 100) : null;
+  const operator = rawOperator(req)?.trim().slice(0, 100) || null;
   const appErr = err instanceof AppError ? err : null;
   const incidentId = Number(params?.id);
   await auditFailure(
@@ -100,16 +113,23 @@ export async function approvalRoutes(app: FastifyInstance): Promise<void> {
 
   // Newest first. With incidentId: rows about that incident or naming it in details.
   app.get("/audit", async (req) => {
-    const { incidentId } = parseInput(AuditQuery, req.query, "query");
-    const where =
+    const { incidentId, group } = parseInput(AuditQuery, req.query, "query");
+    const byIncident =
       incidentId === undefined
-        ? sql``
-        : sql`WHERE (entity_type = 'incident' AND entity_id = ${String(incidentId)})
-                 OR details->>'incidentId' = ${String(incidentId)}`;
+        ? sql`TRUE`
+        : sql`((entity_type = 'incident' AND entity_id = ${String(incidentId)})
+                 OR details->>'incidentId' = ${String(incidentId)})`;
+    const byGroup = {
+      all: sql`TRUE`,
+      bookings: sql`action LIKE 'booking.%'`,
+      alerts: sql`action LIKE 'alert.%'`,
+      rescues: sql`(action LIKE 'rescue_plan.%' OR action LIKE 'incident.%')`,
+    }[group ?? "all"];
     const rows = await db.execute(sql`
       SELECT id, occurred_at AS "occurredAt", actor AS operator, action, outcome,
              entity_type AS "entityType", entity_id AS "entityId", details
-      FROM audit_log ${where}
+      FROM audit_log
+      WHERE ${byIncident} AND ${byGroup}
       ORDER BY id DESC
       LIMIT 200`);
     return { entries: rows.rows };

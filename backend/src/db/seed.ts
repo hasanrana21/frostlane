@@ -73,10 +73,11 @@ const TRUCKS: TruckSeed[] = [
   },
   // ---- Scenario B (rescue), all around Sylhet (SYL) ----
   // Distressed truck: in transit out of SYL, carries one chilled shipment (seeded below).
-  // Send it a COOLING_FAILURE alert to start the scenario.
+  // Send it a COOLING_FAILURE alert to start the scenario. The ETA (2 h) is inside the cargo's
+  // 3 h spoilage window, so only a delay of more than 1 h puts the cargo at risk.
   {
     code: "T-B-SICK", status: "ACTIVE", origin: "SYL", destination: "DHK", atOrigin: false,
-    etaInterval: "4 hours",
+    etaInterval: "2 hours",
     zones: [{ ...CHILLED, code: "Z1", capacity: 8 }],
   },
   // Nearby rescuer: same hub, compatible chilled zone, plenty of free pallets.
@@ -96,7 +97,7 @@ const TRUCKS: TruckSeed[] = [
   // (one per rescue truck), so two dispatchers can race to approve different plans.
   {
     code: "T-C-SICK", status: "DEGRADED", origin: "KHL", destination: "DHK", atOrigin: false,
-    etaInterval: "4 hours",
+    etaInterval: "3 hours",
     zones: [{ ...CHILLED, code: "Z1", capacity: 8 }],
   },
   // Two compatible rescuers at KHL, each with 6 free chilled pallets.

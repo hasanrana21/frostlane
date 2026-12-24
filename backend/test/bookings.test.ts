@@ -120,4 +120,36 @@ describe("POST /bookings", () => {
     expect(second.body.error).toBe("IDEMPOTENCY_KEY_REUSED");
     expect(await routeReserved("DHK", "CTG")).toBe(2);
   });
+
+  it("same shipment under a new key on a FULL route -> DUPLICATE_SHIPMENT_REF, not 'retry later'", async () => {
+    const body = booking({ shipmentRef: "full-dup", pallets: 28 });
+    expect((await api("POST", "/bookings", body, { "idempotency-key": "fd-1" })).status).toBe(201);
+    const r = await api("POST", "/bookings", body, { "idempotency-key": "fd-2" });
+    expect(r.status).toBe(409);
+    expect(r.body.error).toBe("DUPLICATE_SHIPMENT_REF");
+  });
+
+  it("cargo that would spoil before the truck arrives -> 409 ARRIVES_TOO_LATE, nothing reserved", async () => {
+    // T-101 arrives in 6 h and T-102 in 7 h.
+    const r = await api("POST", "/bookings", booking({ spoilageWindowMinutes: 60 }));
+    expect(r.status).toBe(409);
+    expect(r.body.error).toBe("ARRIVES_TOO_LATE");
+    expect(await routeReserved("DHK", "CTG")).toBe(0);
+    // 6.5 h: only T-101 (12 pallets) is fast enough.
+    const ok = await api("POST", "/bookings", booking({ spoilageWindowMinutes: 390 }));
+    expect(ok.status).toBe(201);
+    expect(ok.body.allocations.map((a: any) => a.truckCode)).toEqual(["T-101"]);
+    const tooMany = await api("POST", "/bookings", booking({ spoilageWindowMinutes: 390, pallets: 20 }));
+    expect(tooMany.body.error).toBe("ARRIVES_TOO_LATE");
+  });
+
+  it("unknown hub -> 404; ids beyond a Postgres integer -> 400, never 500", async () => {
+    const r = await api("POST", "/bookings", booking({ destinationHubId: 999 }));
+    expect(r.status).toBe(404);
+    expect(r.body.error).toBe("HUB_NOT_FOUND");
+    const big = 2 ** 31;
+    expect((await api("POST", "/bookings", booking({ originHubId: big }))).status).toBe(400);
+    expect((await api("POST", "/alerts", { eventId: "big", truckId: big, type: "COOLING_FAILURE" })).status).toBe(400);
+    expect((await api("GET", `/incidents/${big}`)).status).toBe(400);
+  });
 });
