@@ -15,7 +15,7 @@ No setup needed. To change defaults, copy `.env.example` to `.env`.
 
 ### Try it in two minutes
 
-Open http://localhost:8080. The first page, **Start here**, has one button for each problem in the brief: everyone booking at once, repeated messages, a truck whose cooling fails, and two managers deciding at the same moment. Each button resets the demo data, runs the situation against the real API and says in plain words what happened. Every ✔ is computed from the API's answers.
+Open http://localhost:8080. On the first page, **Trucks**, choose two cities and press Search to see the free pallets on that route; below it is every truck with its status. The page **Problem demos** has one button for each problem in the brief: everyone booking at once, repeated messages, a truck whose cooling fails, and two managers deciding at the same moment. Each button resets the demo data, runs the situation against the real API and says in plain words what happened. Every ✔ is computed from the API's answers.
 
 ## Database
 
@@ -66,7 +66,7 @@ How a booking runs (one transaction, all-or-nothing):
 
 1. Insert the idempotency key (`ON CONFLICT DO NOTHING`). If the key exists: replay or `422`.
 2. Lock candidate zones: `SELECT ... FOR UPDATE OF truck_zones ORDER BY id` (route matches, truck `ACTIVE` and at its origin hub, `eta_at <= now() + spoilageWindowMinutes`, `zone.temp_min >= reqTempMin AND zone.temp_max <= reqTempMax`, free > 0).
-3. After the locks, read truck status and ETA again in a separate query (`FOR SHARE`).
+3. After the locks, read truck status and ETA again in a separate query (`FOR NO KEY UPDATE`).
 4. Allocate: the smallest single zone that fits everything; otherwise fill the largest free zones first.
 5. Not enough space: roll back everything (`409`).
 6. Update `reserved_pallets`, insert shipment + allocations + `audit_log` row, store the response, commit.
@@ -98,9 +98,20 @@ Why zones first: a booking locks zones first and only then reads the truck statu
 ### Planners and validator
 
 - `RescuePlanner.propose(context) → unknown`. The output is **untrusted**.
-- `LocalScorerPlanner` (`?planner=local`): no external API. It looks at other `ACTIVE` trucks with a zone that fits the temperature rule, has enough free pallets and can arrive in time. Score = travel + 15 min transfer + 60 per extra truck − min(spare pallets, 10); lower is better. For now it only proposes single-truck plans.
+- `LocalScorerPlanner` (`?planner=local`): no external API. It looks at trucks with a zone that fits the temperature rule and can arrive in time, and proposes the first step that works: (1) one `ACTIVE` truck, (2) the cargo split over several `ACTIVE` trucks, (3) one `STANDBY` truck, (4) `ACTIVE` and `STANDBY` trucks together. Score = travel of the slowest truck + 15 min transfer + 60 per extra truck − min(spare pallets, 10); lower is better.
+- **When no truck can help** the incident is `ESCALATED`: the console says so, gives the time left and tells the operator to take the cargo to a cold store nearby. The backend searches again every 30 s for each `ESCALATED` incident whose deadline has not passed. A plan it finds still needs a person's approval.
 - `UnsafeAiSimulator` (`?planner=unsafe-ai`): deliberately returns bad plans (a nearby wrong-temperature zone, and an overfilled zone) to prove that the validator catches them.
-- Validator (pure, deterministic): the output is first Zod-parsed for shape (malformed → `502 PLANNER_OUTPUT_INVALID`), then each plan is checked. Reason codes: `TEMP_MISMATCH`, `INSUFFICIENT_CAPACITY`, `DEADLINE_MISSED` (travel(rescue hub → distressed hub) + 15 > minutes left), `TRUCK_INACTIVE`, plus two safety codes, `UNKNOWN_ZONE` and `PALLET_COUNT_MISMATCH`.
+- Validator (pure, deterministic): the output is first Zod-parsed for shape (malformed → `502 PLANNER_OUTPUT_INVALID`), then each plan is checked. Reason codes: `TEMP_MISMATCH`, `INSUFFICIENT_CAPACITY`, `DEADLINE_MISSED` (travel(rescue hub → distressed hub) + 15 > minutes left), `TRUCK_INACTIVE` (neither `ACTIVE` nor `STANDBY`), plus two safety codes, `UNKNOWN_ZONE` and `PALLET_COUNT_MISMATCH`.
+
+### When a truck leaves
+
+A truck is on the road when `current_hub_id` is `NULL`; it then takes no bookings. It leaves:
+
+- **when it is full**: the booking that takes the last free pallet of its last zone sends it, in the same transaction (`departedTrucks` in the response);
+- **when an operator sends it**: `POST /trucks/:id/depart` (header `X-Operator-Id`). `409 TRUCK_EMPTY` without cargo, `409 TRUCK_NOT_READY` if it has left or is not working;
+- **when a rescue plan that uses it is approved**. A `STANDBY` truck becomes `ACTIVE` and takes over the broken truck's destination.
+
+Every departure is a `truck.depart` audit row. Bookings and approvals lock the truck row `FOR NO KEY UPDATE`, so two bookings that fill different zones of one truck cannot both miss that it is full. There is one empty `STANDBY` truck per hub (10 chilled + 10 frozen pallets); standby trucks take no bookings.
 
 ### Incident endpoints
 
@@ -136,7 +147,7 @@ Body `{ expectedVersion, targetTruckZoneId, pallets }`: a manual plan (`source =
 
 ### `GET /audit?incidentId=&group=`
 
-Both filters are optional; `group` is `bookings`, `alerts` or `rescues`. Newest first (max 200): `operator`, `action`, `outcome`, `entityType`, `entityId`, `details`, `occurredAt`.
+Both filters are optional; `group` is `bookings`, `alerts`, `rescues` or `trucks`. Newest first (max 200): `operator`, `action`, `outcome`, `entityType`, `entityId`, `details`, `occurredAt`.
 
 The partial UNIQUE index `rescue_plans_one_approved_per_incident` (`rescue_plans(incident_id) WHERE status = 'APPROVED'`) is the DB safety net: even if application code had a bug, Postgres refuses a second `APPROVED` plan for the same incident.
 
@@ -165,7 +176,7 @@ Each simulator fires its requests with Fastify `app.inject()`, so they go throug
 
 ## Operations console (M5)
 
-Vue 3 single page at http://localhost:8080 (pages: Start here, Trucks, Book, Emergencies, Stress tests, History), written for people without a technical background. All wording for backend codes lives in `frontend/src/utils/words.ts`; the raw codes, ids and versions are under "Technical details". It calls the API through the relative path `/api` (nginx proxies it in Docker, Vite proxies it in `npm run dev`). Lists poll every 2 s and pause while the browser tab is hidden. The name of the person deciding (default "Dispatcher 1") is stored in `localStorage` and sent as `X-Operator-Id`. Hubs have no endpoint of their own; the booking form builds its hub list from `/admin/zones`. It reuses the same `Idempotency-Key` while the form is unchanged, so pressing Book twice is safe.
+Vue 3 single page at http://localhost:8080 (pages: Trucks, Book, Emergencies, History for daily work; Problem demos and Stress tests for checking the system), written for people without a technical background. All wording for backend codes lives in `frontend/src/utils/words.ts`; the raw codes, ids and versions are under "Technical details". It calls the API through the relative path `/api` (nginx proxies it in Docker, Vite proxies it in `npm run dev`). Lists poll every 2 s and pause while the browser tab is hidden. The name of the person deciding (default "Dispatcher 1") is stored in `localStorage` and sent as `X-Operator-Id`. Hubs have no endpoint of their own; the booking form builds its hub list from `/admin/zones`. It reuses the same `Idempotency-Key` while the form is unchanged, so pressing Book twice is safe.
 
 The console is in English and Bangla. The switch at the top is remembered in `localStorage`; the first visit follows the browser's language. Both texts sit side by side in the code, `tr("Book", "বুক করুন")`, so there is no i18n dependency and the compiler rejects a text that has only one language. Order numbers, customer names and "Technical details" are not translated.
 
@@ -175,6 +186,7 @@ The console is in English and Bangla. The switch at the top is remembered in `lo
 - A shipment becomes `RESCUED` when its at-risk pallets were moved to a rescue truck (it still has active allocations, on the rescue truck).
 - Override takes no `Idempotency-Key`; approve does.
 - A booking must arrive before it spoils: truck ETA ≤ now + `spoilageWindowMinutes`. The spoilage clock starts when the booking is made.
+- Loading takes no time: a full truck leaves at once. There is no arrival step yet, so a truck stays on the road until the demo data is reset.
 - Only trucks still at their origin hub can take new bookings (in-transit trucks are skipped).
 - A truck's position for rescue planning is `current_hub_id`, or its origin hub while in transit (we only know the last hub it left).
 
