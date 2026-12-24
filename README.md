@@ -13,6 +13,10 @@ docker compose up --build
 
 No setup needed. To change defaults, copy `.env.example` to `.env`.
 
+### Try it in two minutes
+
+Open http://localhost:8080. The first page, **Start here**, has one button for each problem in the brief: everyone booking at once, repeated messages, a truck whose cooling fails, and two managers deciding at the same moment. Each button resets the demo data, runs the situation against the real API and says in plain words what happened. Every ✔ is computed from the API's answers.
+
 ## Database
 
 - Schema: `backend/src/db/schema.ts` (Drizzle ORM). SQL migrations live in `backend/drizzle/`.
@@ -53,14 +57,16 @@ Optional header `Idempotency-Key`. The effective key is the header value, or `pa
 | Same key + different body | `422 IDEMPOTENCY_KEY_REUSED` |
 | Not enough compatible free pallets | `409 INSUFFICIENT_CAPACITY` (key is **not** stored, client may retry later) |
 | Same `partnerId` + `shipmentRef` under another key | `409 DUPLICATE_SHIPMENT_REF` |
+| Free space exists, but those trucks arrive after `spoilageWindowMinutes` | `409 ARRIVES_TOO_LATE` (with `available` and `availableButTooLate`) |
+| Unknown hub id | `404 HUB_NOT_FOUND` |
 | Lock wait > 5 s or no DB connection | `503` + `Retry-After` |
 | Invalid body / header | `400 VALIDATION_ERROR` |
 
 How a booking runs (one transaction, all-or-nothing):
 
 1. Insert the idempotency key (`ON CONFLICT DO NOTHING`). If the key exists: replay or `422`.
-2. Lock candidate zones: `SELECT ... FOR UPDATE OF truck_zones ORDER BY id` (route matches, truck `ACTIVE` and at its origin hub, `zone.temp_min >= reqTempMin AND zone.temp_max <= reqTempMax`, free > 0).
-3. After the locks, read truck status again in a separate query (`FOR SHARE`).
+2. Lock candidate zones: `SELECT ... FOR UPDATE OF truck_zones ORDER BY id` (route matches, truck `ACTIVE` and at its origin hub, `eta_at <= now() + spoilageWindowMinutes`, `zone.temp_min >= reqTempMin AND zone.temp_max <= reqTempMax`, free > 0).
+3. After the locks, read truck status and ETA again in a separate query (`FOR SHARE`).
 4. Allocate: the smallest single zone that fits everything; otherwise fill the largest free zones first.
 5. Not enough space: roll back everything (`409`).
 6. Update `reserved_pallets`, insert shipment + allocations + `audit_log` row, store the response, commit.
@@ -80,7 +86,7 @@ Rejections are written to `audit_log` in a separate transaction. Deadlocks (`40P
 
 One transaction:
 
-1. Insert the alert (`event_id` UNIQUE, `ON CONFLICT DO NOTHING`). A duplicate `eventId` returns the stored result (`200`, `Idempotent-Replayed: true`), not an error.
+1. Insert the alert (`event_id` UNIQUE, `ON CONFLICT DO NOTHING`). A duplicate `eventId` returns the stored result (`200`, `Idempotent-Replayed: true`), not an error. The same `eventId` with a different body is `422 EVENT_ID_REUSED`, so a real alert is never silently swallowed.
 2. Lock all of the truck's `truck_zones` (`FOR UPDATE`, ascending id), **then** the truck (`FOR NO KEY UPDATE`).
 3. `COOLING_FAILURE`: `UPDATE trucks SET status = 'DEGRADED' WHERE id = ? AND status = 'ACTIVE'`. `DELAY`: `eta_at += delayMinutes`.
 4. Read the active allocations **after** the locks. `COOLING_FAILURE`: all of them. `DELAY`: only those where the new `eta_at > now() + spoilage_window_minutes`.
@@ -105,11 +111,11 @@ Incident states: `OPEN → PLAN_PROPOSED | ESCALATED`, `ESCALATED → PLAN_PROPO
 
 ### Demo scenario B (seeded, relative times)
 
-Around Sylhet (SYL): `T-B-SICK` (in transit, chilled, carries shipment `scenario-b/B-VACCINE-1`, 4 pallets, 180 min spoilage window), `T-B-RESCUE` (same hub, chilled, 10 free) and `T-B-FROZEN` (same hub, frozen only). Send a `COOLING_FAILURE` for `T-B-SICK`, then propose with `local` (valid) or `unsafe-ai` (rejected).
+Around Sylhet (SYL): `T-B-SICK` (in transit, chilled, carries shipment `scenario-b/B-VACCINE-1`, 4 pallets, arrives in 2 h, 180 min spoilage window), `T-B-RESCUE` (same hub, chilled, 10 free) and `T-B-FROZEN` (same hub, frozen only). Send a `COOLING_FAILURE` for `T-B-SICK`, then propose with `local` (valid) or `unsafe-ai` (rejected).
 
 ## Approve / override (M4)
 
-Header `X-Operator-Id` is required (no auth, attribution only); it goes into every audit row as `operator:<id>`.
+Header `X-Operator-Id` is required (no auth, attribution only). HTTP headers only carry Latin characters, so the value may be URL-encoded (the console does this, so a Bangla name works). It goes into every audit row as `operator:<id>`.
 
 ### `POST /incidents/:id/plans/:planId/approve`
 
@@ -128,9 +134,9 @@ Failed attempts (`REJECTED_CONFLICT`, `PLAN_STALE`, others `FAILED`) are audited
 
 Body `{ expectedVersion, targetTruckZoneId, pallets }`: a manual plan (`source = MANUAL`). Same locks and version check, same validator. Invalid → stored as `REJECTED` with an audit row (outcome `REJECTED`) and **422** with reason codes. Valid → approved by exactly the same code as above.
 
-### `GET /audit?incidentId=`
+### `GET /audit?incidentId=&group=`
 
-Newest first (max 200): `operator`, `action`, `outcome`, `entityType`, `entityId`, `details`, `occurredAt`.
+Both filters are optional; `group` is `bookings`, `alerts` or `rescues`. Newest first (max 200): `operator`, `action`, `outcome`, `entityType`, `entityId`, `details`, `occurredAt`.
 
 The partial UNIQUE index `rescue_plans_one_approved_per_incident` (`rescue_plans(incident_id) WHERE status = 'APPROVED'`) is the DB safety net: even if application code had a bug, Postgres refuses a second `APPROVED` plan for the same incident.
 
@@ -143,7 +149,7 @@ Around Khulna (KHL): `T-C-SICK` is already `DEGRADED` and carries `scenario-c/C-
 - `GET /admin/invariants`: SQL checks in one snapshot: (a) no zone over capacity, (b) each zone's `reserved_pallets` equals the sum of its active allocations (also after rescues), (c) no partially allocated shipment (`BOOKED`, `AT_RISK`, `RESCUED`), (d) every active allocation on a `DEGRADED` truck has an incident, (e) every `RESOLVED` incident has exactly one `APPROVED` plan, (f) no incident has more than one `APPROVED` plan.
 - `POST /demo/audit-guard-check` (demo only): tries an `UPDATE` and a `DELETE` on `audit_log` inside a transaction that is always rolled back, and reports whether the DB blocked them.
 - `GET /admin/zones`: every zone with truck, route, capacity, reserved and free pallets.
-- `GET /admin/allocations`: read-only list of what is loaded right now (active allocations with partner, shipment ref, zone and pallets). The Capacity board uses it for each truck's "Load" list.
+- `GET /admin/allocations`: read-only list of what is loaded right now (active allocations with partner, shipment ref, zone and pallets). The Trucks page uses it for each truck's "On board" list.
 - `POST /demo/reset` (only when `DEMO_MODE=true`, the compose default): deletes bookings, keys, alerts, incidents and plans child-first (`rescue_plans → incidents → alerts → idempotency_keys → approval_idempotency_keys → allocations → shipments`) so no foreign key is violated, then restores trucks (status, position, ETA) and zones to their seed values and re-creates the seeded scenario-B shipment and scenario C (shipment, alert, incident, two plans). Hubs, trucks and zones are never deleted, so their ids stay stable. `audit_log` has no foreign keys and is never touched.
 
 ### Demo simulators (M5, only when `DEMO_MODE=true`)
@@ -152,19 +158,21 @@ Each simulator fires its requests with Fastify `app.inject()`, so they go throug
 
 - `POST /demo/flash-surge` `{ count: 1..100, pallets: 1..10 }`: `count` parallel bookings, each with its own `shipmentRef` and key, on the `T-SURGE` route (DHK→KHL, one chilled 10-pallet zone). Returns `succeeded`, `rejected`, `errors`, `palletsBooked`, the zone's `capacity / reservedBefore / reservedAfter`, `oversold` and the `/admin/invariants` result.
 - `POST /demo/retry-storm` `{ count: 2..100 }`: the same booking body with the same `Idempotency-Key`, `count` times in parallel (DHK→CTG, 1 chilled pallet). Returns `requests`, `bookingsCreated` (expect 1), `replays`, `otherStatuses`, `distinctResponses` (expect 1; compared with sorted keys because `jsonb` reorders them), plus `routeFreeBefore` and `capacityRejected`. If the route is already full, every request is a correct 409 `INSUFFICIENT_CAPACITY` and no key is stored, so there are no replays; reset first to see the race.
+- `POST /demo/alert-storm` `{ count: 2..100 }`: a failing sensor on `T-B-SICK`. First the same alert (one `eventId`) `count` times in parallel, then `count` different alerts in parallel. Returns `sameAlert` and `differentAlerts` (`sent`, `stored`, `replayed`, `errors`), `shipmentsOnTruck`, `openIncidentsBefore` and `openIncidentsAfter` (expect one open incident per shipment).
 - `POST /demo/dual-approve` `{ incidentId }`: operators `ops-A` and `ops-B` approve two DIFFERENT `PROPOSED` plans of the incident in parallel with the same `expectedVersion`. Returns both attempts (status + body), the `winner` and the new audit rows. Fewer than two proposed plans → `409 NEED_TWO_PROPOSED_PLANS`. Scenario C is the ready-made target.
 
 **Why server-side:** a browser opens only about 6 HTTP/1.1 connections per host, so "50 parallel requests" from the browser would actually arrive 6 at a time and never race. Inside the server all of them hit the DB pool at the same moment.
 
 ## Operations console (M5)
 
-Vue 3 single page at http://localhost:8080 (tabs: Capacity, Booking, Simulators, Incidents, Audit). It calls the API through the relative path `/api` (nginx proxies it in Docker, Vite proxies it in `npm run dev`). Lists poll every 2 s and pause while the browser tab is hidden. The operator name is stored in `localStorage` and sent as `X-Operator-Id`. Hubs have no endpoint of their own; the booking form builds its hub list from `/admin/zones`.
+Vue 3 single page at http://localhost:8080 (pages: Start here, Trucks, Book, Emergencies, Stress tests, History), written for people without a technical background. All wording for backend codes lives in `frontend/src/utils/words.ts`; the raw codes, ids and versions are under "Technical details". It calls the API through the relative path `/api` (nginx proxies it in Docker, Vite proxies it in `npm run dev`). Lists poll every 2 s and pause while the browser tab is hidden. The name of the person deciding (default "Dispatcher 1") is stored in `localStorage` and sent as `X-Operator-Id`. Hubs have no endpoint of their own; the booking form builds its hub list from `/admin/zones`. It reuses the same `Idempotency-Key` while the form is unchanged, so pressing Book twice is safe.
 
 ### Assumptions
 
 - No auth: `partnerId` is taken from the request body; `X-Operator-Id` is trusted as given.
 - A shipment becomes `RESCUED` when its at-risk pallets were moved to a rescue truck (it still has active allocations, on the rescue truck).
 - Override takes no `Idempotency-Key`; approve does.
+- A booking must arrive before it spoils: truck ETA ≤ now + `spoilageWindowMinutes`. The spoilage clock starts when the booking is made.
 - Only trucks still at their origin hub can take new bookings (in-transit trucks are skipped).
 - A truck's position for rescue planning is `current_hub_id`, or its origin hub while in transit (we only know the last hub it left).
 
