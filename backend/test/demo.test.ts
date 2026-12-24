@@ -54,6 +54,16 @@ describe("demo simulators (server-side, via app.inject)", () => {
     expect(onSick[0]).toMatchObject({ partnerId: expect.any(String), shipmentRef: expect.any(String), pallets: 4 });
   });
 
+  it("alert-storm: one alert repeated 20x and 20 different alerts -> still one open incident", async () => {
+    const r = await api("POST", "/demo/alert-storm", { count: 20 });
+    expect(r.status).toBe(200);
+    expect(r.body.sameAlert).toEqual({ sent: 20, stored: 1, replayed: 19, errors: {} });
+    expect(r.body.differentAlerts).toEqual({ sent: 20, stored: 20, replayed: 0, errors: {} });
+    expect(r.body.shipmentsOnTruck).toBe(1);
+    expect(r.body.openIncidentsBefore).toBe(0);
+    expect(r.body.openIncidentsAfter).toBe(1);
+  });
+
   it("dual-approve: two operators, two different plans -> one 200, one 409, both audited", async () => {
     const sick = await truck("T-C-SICK");
     const list = (await api<{ incidents: any[] }>("GET", "/incidents")).body.incidents;

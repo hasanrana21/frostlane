@@ -1,0 +1,1 @@
+ALTER TYPE "public"."truck_status" ADD VALUE 'STANDBY';

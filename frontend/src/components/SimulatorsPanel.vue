@@ -1,205 +1,179 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { tr } from "../composables/useLang";
+import { computed, ref, type Ref } from "vue";
 import { ApiError, toApiError, useApi } from "../composables/useApi";
-import type { FlashSurgeResult, RetryStormResult } from "../types";
+import { plural } from "../utils/words";
+import type { AlertStormResult, FlashSurgeResult, RetryStormResult } from "../types";
 import ErrorBox from "./ErrorBox.vue";
+import TechDetails from "./TechDetails.vue";
 
 const api = useApi();
 
-const surge = ref({ count: 30, pallets: 1 });
-const surgeBusy = ref(false);
-const surgeResult = ref<FlashSurgeResult | null>(null);
-const surgeError = ref<ApiError | null>(null);
-
-const storm = ref({ count: 20 });
-const stormBusy = ref(false);
-const stormResult = ref<RetryStormResult | null>(null);
-const stormError = ref<ApiError | null>(null);
-
-const demoOff = (e: ApiError) => e.status === 404;
-
-async function runSurge() {
-  surgeBusy.value = true;
-  surgeError.value = null;
-  surgeResult.value = null;
-  try {
-    surgeResult.value = (await api.post<FlashSurgeResult>("/demo/flash-surge", surge.value)).body;
-  } catch (err) {
-    surgeError.value = toApiError(err);
-  } finally {
-    surgeBusy.value = false;
+/** State and run function of one simulator. */
+function simulator<T>(path: string, input: Ref<Record<string, number>>) {
+  const busy = ref(false);
+  const result = ref(null) as Ref<T | null>;
+  const error = ref<ApiError | null>(null);
+  async function run() {
+    busy.value = true;
+    error.value = null;
+    result.value = null;
+    try {
+      result.value = (await api.post<T>(path, input.value)).body;
+    } catch (err) {
+      error.value = toApiError(err);
+    } finally {
+      busy.value = false;
+    }
   }
+  return { busy, result, error, run };
 }
 
-async function runStorm() {
-  stormBusy.value = true;
-  stormError.value = null;
-  stormResult.value = null;
-  try {
-    stormResult.value = (await api.post<RetryStormResult>("/demo/retry-storm", storm.value)).body;
-  } catch (err) {
-    stormError.value = toApiError(err);
-  } finally {
-    stormBusy.value = false;
-  }
-}
+const surgeInput = ref({ count: 30, pallets: 1 });
+const { busy: surgeBusy, result: surge, error: surgeError, run: runSurge } = simulator<FlashSurgeResult>("/demo/flash-surge", surgeInput);
 
-// Route had no room: every request was a correct capacity rejection, not a failure.
-const stormRouteFull = computed(
-  () =>
-    !!stormResult.value &&
-    stormResult.value.bookingsCreated === 0 &&
-    stormResult.value.capacityRejected === stormResult.value.requests,
+const stormInput = ref({ count: 20 });
+const { busy: stormBusy, result: storm, error: stormError, run: runStorm } = simulator<RetryStormResult>("/demo/retry-storm", stormInput);
+
+const alertInput = ref({ count: 20 });
+const { busy: alertBusy, result: alerts, error: alertError, run: runAlerts } = simulator<AlertStormResult>("/demo/alert-storm", alertInput);
+
+const errorTitle = (e: ApiError) => (e.status === 404 ? tr("Tests are switched off on this server", "এই সার্ভারে পরীক্ষা বন্ধ আছে") : tr("The test could not run", "পরীক্ষাটি চালানো যায়নি"));
+const total = (o: Record<string, number>) => Object.values(o).reduce((s, n) => s + n, 0);
+
+const otherAnswers = (n: number) => tr(`${n} got another answer (see details).`, `${n}টি অন্য উত্তর পেয়েছে (কারিগরি তথ্য দেখুন)।`);
+
+const surgeWasFull = computed(() => !!surge.value && surge.value.zone.reservedBefore >= surge.value.zone.capacity);
+// Route had no room: every request was a correct "full" answer, not a failure.
+const stormWasFull = computed(
+  () => !!storm.value && storm.value.bookingsCreated === 0 && storm.value.capacityRejected === storm.value.requests,
 );
-
-const entries = (o: Record<string, number>) => Object.entries(o);
 </script>
 
 <template>
   <section aria-labelledby="sim-title" class="space-y-3">
     <div>
-      <h2 id="sim-title" class="card-title">Simulators</h2>
+      <h2 id="sim-title" class="card-title">{{ tr("Stress tests", "কঠিন পরীক্ষা") }}</h2>
       <p class="text-sm text-slate-600">
-        Requests are fired inside the backend (through the real API routes), because a browser opens only about 6
-        connections per host and could not create a real race.
+        {{ tr("Try the difficult situations with your own numbers. These tests use the current demo data; if a truck is already full, press “Reset demo data” at the top.", "নিজের সংখ্যা দিয়ে কঠিন অবস্থাগুলো পরীক্ষা করুন। এগুলো এখনকার ডেমো তথ্য ব্যবহার করে; ট্রাক ভর্তি থাকলে উপরে “ডেমো নতুন করে শুরু” চাপুন।") }}
       </p>
     </div>
 
-    <div class="grid gap-4 lg:grid-cols-2">
-      <!-- Flash surge -->
+    <div class="grid gap-4 lg:grid-cols-3">
       <div class="card space-y-3">
-        <h3 class="font-semibold text-slate-800">Flash surge</h3>
+        <h3 class="font-semibold text-slate-800">{{ tr("Many customers, one truck", "অনেক গ্রাহক, এক ট্রাক") }}</h3>
         <p class="text-sm text-slate-600">
-          Many parallel bookings for the <span class="font-mono">T-SURGE</span> route (DHK → KHL, one chilled zone with 10
-          pallets). It must never be oversold.
+          {{ tr("They all book the 10 places on truck T-SURGE (Dhaka → Khulna) at the same moment. It must never be overbooked.", "সবাই একই মুহূর্তে T-SURGE ট্রাকের (ঢাকা → খুলনা) 10টি জায়গা বুক করতে চায়। জায়গার বেশি বুকিং কখনো হওয়া যাবে না।") }}
         </p>
         <form class="flex flex-wrap items-end gap-3" @submit.prevent="runSurge">
           <div class="w-28">
-            <label for="s-count" class="label">Requests</label>
-            <input id="s-count" v-model.number="surge.count" type="number" min="1" max="100" class="input" required />
+            <label for="s-count" class="label">{{ tr("Customers", "গ্রাহক") }}</label>
+            <input id="s-count" v-model.number="surgeInput.count" type="number" min="1" max="100" class="input" required />
           </div>
           <div class="w-28">
-            <label for="s-pallets" class="label">Pallets each</label>
-            <input id="s-pallets" v-model.number="surge.pallets" type="number" min="1" max="10" class="input" required />
+            <label for="s-pallets" class="label">{{ tr("Pallets each", "প্রতিজনের প্যালেট") }}</label>
+            <input id="s-pallets" v-model.number="surgeInput.pallets" type="number" min="1" max="10" class="input" required />
           </div>
-          <button type="submit" class="btn btn-primary" :disabled="surgeBusy">
-            {{ surgeBusy ? "Running…" : "Run flash surge" }}
-          </button>
+          <button type="submit" class="btn btn-primary" :disabled="surgeBusy">{{ surgeBusy ? tr("Running…", "চলছে…") : tr("Start", "শুরু করুন") }}</button>
         </form>
-
-        <div aria-live="polite">
-          <p v-if="surgeError && demoOff(surgeError)" class="text-sm text-amber-800">Simulators need DEMO_MODE=true.</p>
-          <ErrorBox v-else-if="surgeError" :error="surgeError" title="Flash surge failed" />
-          <div v-else-if="surgeResult" class="space-y-2">
-            <p
-              v-if="surgeResult.zone.reservedBefore >= surgeResult.zone.capacity"
-              class="rounded-md bg-amber-50 p-2 text-sm text-amber-900"
-            >
-              The zone was already full before this run ({{ surgeResult.zone.reservedBefore }} /
-              {{ surgeResult.zone.capacity }}), so every request was correctly rejected. Press
-              <span class="font-medium">Demo reset</span> (top bar) to empty it and see the race again.
+        <div aria-live="polite" class="space-y-2 text-sm">
+          <ErrorBox v-if="surgeError" :error="surgeError" :title="errorTitle(surgeError)" />
+          <template v-if="surge">
+            <p v-if="surgeWasFull" class="rounded-md bg-amber-50 p-2 text-amber-900">
+              {{ tr("The truck was already full, so everyone was told “full”. That is correct. Press “Reset demo data” to empty it.", "ট্রাক আগেই ভর্তি ছিল, তাই সবাইকে “ভর্তি” বলা হয়েছে। এটাই সঠিক। খালি করতে “ডেমো নতুন করে শুরু” চাপুন।") }}
             </p>
-            <p v-else class="text-sm text-slate-600">
-              Free before run: {{ surgeResult.zone.capacity - surgeResult.zone.reservedBefore }} pallets → at most
-              {{ Math.min(surgeResult.requests, Math.floor((surgeResult.zone.capacity - surgeResult.zone.reservedBefore) / surgeResult.palletsPerRequest)) }}
-              requests can succeed.
+            <p class="font-medium text-slate-800">{{ tr(`${surge.succeeded} booked, ${surge.rejected} told “full”.`, `${surge.succeeded} জন জায়গা পেয়েছে, ${surge.rejected} জনকে “ভর্তি” বলা হয়েছে।`) }}</p>
+            <p :class="surge.oversold ? 'text-red-700' : 'text-emerald-700'">
+              {{ surge.oversold ? tr("✘ Overbooked!", "✘ জায়গার বেশি বুকিং হয়েছে!") : tr("✔ Not overbooked:", "✔ জায়গার বেশি বুকিং হয়নি:") }}
+              {{
+                tr(
+                  `${surge.zone.reservedAfter} of ${surge.zone.capacity} places used.`,
+                  `${surge.zone.capacity}টি জায়গার ${surge.zone.reservedAfter}টি ব্যবহার হয়েছে।`,
+                )
+              }}
             </p>
-            <dl class="grid grid-cols-3 gap-2 text-center">
-              <div class="rounded-md bg-emerald-50 p-2">
-                <dt class="text-xs text-emerald-800">Succeeded</dt>
-                <dd class="text-xl font-semibold tabular-nums text-emerald-800">{{ surgeResult.succeeded }}</dd>
-              </div>
-              <div class="rounded-md bg-slate-100 p-2">
-                <dt class="text-xs text-slate-600">Rejected (409)</dt>
-                <dd class="text-xl font-semibold tabular-nums text-slate-800">{{ surgeResult.rejected }}</dd>
-              </div>
-              <div class="rounded-md bg-slate-100 p-2">
-                <dt class="text-xs text-slate-600">Other errors</dt>
-                <dd class="text-xl font-semibold tabular-nums text-slate-800">
-                  {{ entries(surgeResult.errors).reduce((s, [, n]) => s + n, 0) }}
-                </dd>
-              </div>
-            </dl>
-            <ul class="space-y-1 text-sm">
-              <li :class="surgeResult.oversold ? 'text-red-700' : 'text-emerald-700'">
-                {{ surgeResult.oversold ? "✘ Oversold!" : "✔ No oversell" }} — zone
-                {{ surgeResult.zone.reservedAfter }} / {{ surgeResult.zone.capacity }} pallets used (was
-                {{ surgeResult.zone.reservedBefore }}), {{ surgeResult.palletsBooked }} booked now
-              </li>
-              <li :class="surgeResult.invariants.ok ? 'text-emerald-700' : 'text-red-700'">
-                {{ surgeResult.invariants.ok ? "✔ All invariants hold" : "✘ Invariants broken" }}
-              </li>
-              <li v-for="[k, n] in entries(surgeResult.errors)" :key="k" class="text-amber-800">{{ n }} × {{ k }}</li>
-            </ul>
-          </div>
-          <p v-else-if="!surgeBusy" class="text-sm text-slate-500">No run yet.</p>
+            <p v-if="!surge.invariants.ok" class="text-red-700">{{ tr("✘ A safety check failed. See the top of the page.", "✘ একটি নিরাপত্তা যাচাই ব্যর্থ হয়েছে। পেজের উপরে দেখুন।") }}</p>
+            <p v-if="total(surge.errors)" class="text-amber-800">{{ otherAnswers(total(surge.errors)) }}</p>
+            <TechDetails :items="{ ...surge, invariants: surge.invariants.ok ? 'ok' : 'broken' }" />
+          </template>
         </div>
       </div>
 
-      <!-- Retry storm -->
       <div class="card space-y-3">
-        <h3 class="font-semibold text-slate-800">Retry storm</h3>
+        <h3 class="font-semibold text-slate-800">{{ tr("The same order, many times", "একই অর্ডার, বহুবার") }}</h3>
         <p class="text-sm text-slate-600">
-          The same booking with the same Idempotency-Key, sent many times in parallel. Exactly one booking must be created.
+          {{ tr("A customer's computer gets no quick answer and keeps sending the same order. It must be booked only once.", "গ্রাহকের কম্পিউটার দ্রুত উত্তর না পেয়ে একই অর্ডার বারবার পাঠায়। বুকিং হতে হবে মাত্র একবার।") }}
         </p>
         <form class="flex flex-wrap items-end gap-3" @submit.prevent="runStorm">
           <div class="w-28">
-            <label for="r-count" class="label">Requests</label>
-            <input id="r-count" v-model.number="storm.count" type="number" min="2" max="100" class="input" required />
+            <label for="r-count" class="label">{{ tr("Times sent", "কতবার পাঠাবে") }}</label>
+            <input id="r-count" v-model.number="stormInput.count" type="number" min="2" max="100" class="input" required />
           </div>
-          <button type="submit" class="btn btn-primary" :disabled="stormBusy">
-            {{ stormBusy ? "Running…" : "Run retry storm" }}
-          </button>
+          <button type="submit" class="btn btn-primary" :disabled="stormBusy">{{ stormBusy ? tr("Running…", "চলছে…") : tr("Start", "শুরু করুন") }}</button>
         </form>
-
-        <div aria-live="polite">
-          <p v-if="stormError && demoOff(stormError)" class="text-sm text-amber-800">Simulators need DEMO_MODE=true.</p>
-          <ErrorBox v-else-if="stormError" :error="stormError" title="Retry storm failed" />
-          <div v-else-if="stormResult" class="space-y-2">
-            <p class="text-sm text-slate-600">
-              Free chilled space on {{ stormResult.route }} before run:
-              <span class="font-medium tabular-nums">{{ stormResult.routeFreeBefore }}</span> pallets.
+        <div aria-live="polite" class="space-y-2 text-sm">
+          <ErrorBox v-if="stormError" :error="stormError" :title="errorTitle(stormError)" />
+          <template v-if="storm">
+            <p v-if="stormWasFull" class="rounded-md bg-amber-50 p-2 text-amber-900">
+              {{ tr("There was no free space on this route, so nothing was booked. That is correct. Press “Reset demo data” to free the trucks and try again.", "এই পথে খালি জায়গা ছিল না, তাই কিছু বুক হয়নি। এটাই সঠিক। ট্রাক খালি করে আবার চেষ্টা করতে “ডেমো নতুন করে শুরু” চাপুন।") }}
             </p>
-            <dl class="grid grid-cols-3 gap-2 text-center">
-              <div class="rounded-md bg-slate-100 p-2">
-                <dt class="text-xs text-slate-600">Requests</dt>
-                <dd class="text-xl font-semibold tabular-nums">{{ stormResult.requests }}</dd>
-              </div>
-              <div class="rounded-md bg-emerald-50 p-2">
-                <dt class="text-xs text-emerald-800">Created</dt>
-                <dd class="text-xl font-semibold tabular-nums text-emerald-800">{{ stormResult.bookingsCreated }}</dd>
-              </div>
-              <div class="rounded-md bg-slate-100 p-2">
-                <dt class="text-xs text-slate-600">Replays</dt>
-                <dd class="text-xl font-semibold tabular-nums">{{ stormResult.replays }}</dd>
-              </div>
-            </dl>
-            <div
-              v-if="stormRouteFull"
-              class="space-y-1 rounded-md bg-amber-50 p-2 text-sm text-amber-900"
-            >
-              <p class="font-medium">Route full: no booking was possible, and this is the correct result.</p>
-              <p>
-                All {{ stormResult.capacityRejected }} requests got 409 INSUFFICIENT_CAPACITY. A capacity-rejected
-                booking does not store its Idempotency-Key (so the client may retry later), which is why there are no
-                replays. Nothing was double-booked. Press <span class="font-medium">Demo reset</span> (top bar) to free
-                space and see the real retry-storm result (1 created, the rest replays).
+            <template v-else>
+              <p :class="storm.bookingsCreated === 1 ? 'text-emerald-700' : 'text-red-700'">
+                {{ storm.bookingsCreated === 1 ? "✔" : "✘" }} {{ tr(`Sent ${storm.requests} times, ${plural(storm.bookingsCreated, "booking")} made.`, `${storm.requests} বার পাঠানো হয়েছে, বুকিং হয়েছে ${storm.bookingsCreated}টি।`) }}
               </p>
-            </div>
-            <ul v-else class="space-y-1 text-sm">
-              <li :class="stormResult.bookingsCreated === 1 ? 'text-emerald-700' : 'text-red-700'">
-                {{ stormResult.bookingsCreated === 1 ? "✔" : "✘" }} {{ stormResult.bookingsCreated }} booking created
-                <template v-if="stormResult.shipmentId">(shipment #{{ stormResult.shipmentId }})</template>
-              </li>
-              <li :class="stormResult.distinctResponses === 1 ? 'text-emerald-700' : 'text-red-700'">
-                {{ stormResult.distinctResponses === 1 ? "✔" : "✘" }} {{ stormResult.distinctResponses }} distinct
-                response body
-              </li>
-              <li v-for="[k, n] in entries(stormResult.otherStatuses)" :key="k" class="text-amber-800">{{ n }} × {{ k }}</li>
-            </ul>
-            <p class="break-all font-mono text-xs text-slate-400">Idempotency-Key: {{ stormResult.idempotencyKey }}</p>
+              <p class="text-slate-700">{{
+                  tr(
+                    `${plural(storm.replays, "copy", "copies")} ignored; each got the same answer as the first.`,
+                    `${storm.replays}টি কপি বাদ গেছে; প্রতিটি প্রথমটির মতো একই উত্তর পেয়েছে।`,
+                  )
+                }}</p>
+              <p v-if="storm.distinctResponses !== 1" class="text-red-700">{{ tr("✘ The answers were not all the same.", "✘ সব উত্তর এক ছিল না।") }}</p>
+              <p v-if="total(storm.otherStatuses)" class="text-amber-800">{{ otherAnswers(total(storm.otherStatuses)) }}</p>
+            </template>
+            <TechDetails :items="storm" />
+          </template>
+        </div>
+      </div>
+
+      <div class="card space-y-3">
+        <h3 class="font-semibold text-slate-800">{{ tr("A sensor that keeps alarming", "সেন্সর বারবার সতর্ক করছে") }}</h3>
+        <p class="text-sm text-slate-600">
+          {{ tr("Truck T-B-SICK repeats one “cooling failed” alarm, then sends as many new ones. The team must see one emergency, not a flood.", "T-B-SICK ট্রাক “কুলিং নষ্ট” সতর্কবার্তা বারবার পাঠায়, তারপর ততগুলো নতুন বার্তা পাঠায়। দলকে একটি জরুরি সমস্যাই দেখতে হবে, বন্যার মতো অনেকগুলো নয়।") }}
+        </p>
+        <form class="flex flex-wrap items-end gap-3" @submit.prevent="runAlerts">
+          <div class="w-28">
+            <label for="a-count" class="label">{{ tr("Alarms", "সতর্কবার্তা") }}</label>
+            <input id="a-count" v-model.number="alertInput.count" type="number" min="2" max="100" class="input" required />
           </div>
-          <p v-else-if="!stormBusy" class="text-sm text-slate-500">No run yet.</p>
+          <button type="submit" class="btn btn-primary" :disabled="alertBusy">{{ alertBusy ? tr("Running…", "চলছে…") : tr("Start", "শুরু করুন") }}</button>
+        </form>
+        <div aria-live="polite" class="space-y-2 text-sm">
+          <ErrorBox v-if="alertError" :error="alertError" :title="errorTitle(alertError)" />
+          <template v-if="alerts">
+            <p v-if="alerts.shipmentsOnTruck === 0" class="rounded-md bg-amber-50 p-2 text-amber-900">
+              {{ tr("This truck is empty because its cargo was already rescued, so there is no new emergency. Press “Reset demo data” to load it again.", "এই ট্রাকের মাল আগেই উদ্ধার হয়েছে, তাই ট্রাক খালি আর নতুন জরুরি সমস্যা নেই। আবার মাল তুলতে “ডেমো নতুন করে শুরু” চাপুন।") }}
+            </p>
+            <p :class="alerts.sameAlert.stored === 1 ? 'text-emerald-700' : 'text-red-700'">
+              {{ alerts.sameAlert.stored === 1 ? "✔" : "✘" }} {{
+                tr(
+                  `Same alarm sent ${alerts.sameAlert.sent} times: ${alerts.sameAlert.stored} accepted, ${alerts.sameAlert.replayed} ignored.`,
+                  `একই সতর্কবার্তা ${alerts.sameAlert.sent} বার এসেছে: ${alerts.sameAlert.stored}টি নেওয়া হয়েছে, ${alerts.sameAlert.replayed}টি বাদ গেছে।`,
+                )
+              }}
+            </p>
+            <p :class="alerts.openIncidentsAfter <= alerts.shipmentsOnTruck ? 'text-emerald-700' : 'text-red-700'">
+              {{ alerts.openIncidentsAfter <= alerts.shipmentsOnTruck ? "✔" : "✘" }} {{
+                tr(
+                  `After ${alerts.differentAlerts.sent} more alarms: ${plural(alerts.openIncidentsAfter, "open emergency", "open emergencies")} for this truck.`,
+                  `আরও ${alerts.differentAlerts.sent}টি সতর্কবার্তার পর এই ট্রাকের খোলা জরুরি সমস্যা: ${alerts.openIncidentsAfter}টি।`,
+                )
+              }}
+            </p>
+            <p v-if="total(alerts.sameAlert.errors) + total(alerts.differentAlerts.errors)" class="text-amber-800">
+              {{ tr("Some alarms got another answer (see details).", "কিছু সতর্কবার্তা অন্য উত্তর পেয়েছে (কারিগরি তথ্য দেখুন)।") }}
+            </p>
+            <TechDetails :items="alerts" />
+          </template>
         </div>
       </div>
     </div>

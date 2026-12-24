@@ -41,9 +41,15 @@ export function ingestAlert(req: AlertRequest): Promise<AlertResult> {
         ON CONFLICT (event_id) DO NOTHING
         RETURNING id`);
       if (ins.rows.length === 0) {
-        const prev = await tx.execute<{ result: unknown }>(sql`
-          SELECT result FROM alerts WHERE event_id = ${req.eventId}`);
+        const prev = await tx.execute<{ result: unknown; same_body: boolean }>(sql`
+          SELECT result, payload = ${JSON.stringify(req)}::jsonb AS same_body
+          FROM alerts WHERE event_id = ${req.eventId}`);
         const row = prev.rows[0];
+        // Same id but another truck / type / delay is not a retry: replaying the old answer
+        // would silently hide a real alert.
+        if (row && !row.same_body) {
+          throw new AppError(422, "EVENT_ID_REUSED", "This eventId was already used for a different alert");
+        }
         if (!row || row.result === null) {
           throw new AppError(503, "BUSY", "Please retry", undefined, { "Retry-After": "1" });
         }

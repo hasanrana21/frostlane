@@ -36,6 +36,9 @@ export type RescueContext = {
   travel: Array<{ fromHubId: number; toHubId: number; minutes: number }>;
 };
 
+/** STANDBY trucks exist only for rescues; every other status but ACTIVE cannot help. */
+export const canRescue = (status: string): boolean => status === "ACTIVE" || status === "STANDBY";
+
 /** Travel minutes between hubs; same hub = 0; unknown pair = null. */
 export function travelMinutes(ctx: RescueContext, fromHubId: number, toHubId: number): number | null {
   if (fromHubId === toHubId) return 0;
@@ -51,13 +54,15 @@ export function tempFits(zone: { tempMin: number; tempMax: number }, reqMin: num
 
 const id = z.number().int().positive();
 
+export const MAX_MOVES = 10; // zones one plan may use
+
 export const PlanMove = z
   .object({ toTruckId: id, toZoneId: id, pallets: z.number().int().positive().max(1000) })
   .strict();
 
 export const PlanProposal = z
   .object({
-    moves: z.array(PlanMove).min(1).max(10),
+    moves: z.array(PlanMove).min(1).max(MAX_MOVES),
     score: z.number().finite().optional(),
     rationale: z.string().max(500).optional(),
   })

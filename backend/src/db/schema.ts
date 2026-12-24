@@ -18,7 +18,9 @@ import {
 // ---------- Enums ----------
 
 // DEGRADED = cooling failed; the truck takes no new bookings and is not a rescue candidate.
-export const truckStatus = pgEnum("truck_status", ["ACTIVE", "DISABLED", "MAINTENANCE", "DEGRADED"]);
+// STANDBY = an empty truck kept at a hub for emergencies. It takes no bookings and is used
+// for a rescue only when no ACTIVE truck can help; approving such a plan makes it ACTIVE.
+export const truckStatus = pgEnum("truck_status", ["ACTIVE", "DISABLED", "MAINTENANCE", "DEGRADED", "STANDBY"]);
 export const zoneKind = pgEnum("zone_kind", ["FROZEN", "CHILLED"]);
 export const shipmentStatus = pgEnum("shipment_status", [
   "BOOKED",

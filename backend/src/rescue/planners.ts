@@ -1,4 +1,4 @@
-import { TRANSFER_MINUTES, tempFits, travelMinutes, type RescueContext } from "./types.js";
+import { MAX_MOVES, TRANSFER_MINUTES, tempFits, travelMinutes, type RescueContext } from "./types.js";
 
 /**
  * A rescue planner only PROPOSES. Its return value is `unknown` on purpose: the caller
@@ -11,49 +11,88 @@ export interface RescuePlanner {
   propose(ctx: RescueContext): Promise<unknown>;
 }
 
+type Candidate = { truckId: number; zoneId: number; free: number; minutes: number; code: string };
+
 /**
  * Local, deterministic scorer. No external API.
- * Candidates: zones on OTHER ACTIVE trucks that fit the temperature rule, have enough
- * free pallets for the whole allocation, and can reach the distressed truck's hub before
- * the deadline. Only single-truck plans for now (fewest trucks = 1).
+ * Candidates: zones on OTHER trucks that fit the temperature rule, have free pallets and can
+ * reach the distressed truck's hub before the deadline.
+ *
+ * It tries these steps in order and proposes the first one that works:
+ *   1. one ACTIVE truck takes everything
+ *   2. several ACTIVE trucks share the cargo
+ *   3. one STANDBY truck takes everything
+ *   4. ACTIVE and STANDBY trucks together share the cargo
+ * STANDBY comes last because it is the reserve for the next emergency.
  *
  * Score (lower is better):
- *   travel minutes + transfer minutes          (faster rescue first)
- *   + 60 per extra truck used                  (fewest trucks; always 0 here)
- *   - min(spare pallets after the move, 10)    (prefer zones with head-room)
+ *   travel minutes of the slowest truck + transfer minutes   (faster rescue first)
+ *   + 60 per extra truck used                                (fewest trucks)
+ *   - min(spare pallets after the move, 10)                  (prefer zones with head-room)
  * Ties: lowest zone id, so the result is stable.
  */
 export class LocalScorerPlanner implements RescuePlanner {
   readonly name = "local";
 
   async propose(ctx: RescueContext): Promise<unknown> {
-    const d = ctx.distressed;
-    const candidates: Array<{ truckId: number; zoneId: number; score: number; travel: number; spare: number; code: string }> = [];
-
-    for (const t of ctx.fleet) {
-      if (t.truckId === d.truckId || t.status !== "ACTIVE") continue;
-      const travel = travelMinutes(ctx, t.hubId, d.hubId);
-      if (travel === null || travel + TRANSFER_MINUTES > ctx.minutesRemaining) continue;
-      for (const z of t.zones) {
-        if (!tempFits(z, d.reqTempMin, d.reqTempMax) || z.free < d.pallets) continue;
-        const spare = z.free - d.pallets;
-        const trucksUsed = 1;
-        const score = travel + TRANSFER_MINUTES + 60 * (trucksUsed - 1) - Math.min(spare, 10);
-        candidates.push({ truckId: t.truckId, zoneId: z.zoneId, score, travel, spare, code: `${t.truckCode}/${z.code}` });
-      }
-    }
-
-    candidates.sort((a, b) => a.score - b.score || a.zoneId - b.zoneId);
-    const best = candidates[0];
-    if (!best) return [];
-    return [
-      {
-        moves: [{ toTruckId: best.truckId, toZoneId: best.zoneId, pallets: d.pallets }],
-        score: best.score,
-        rationale: `${best.code}: ${best.travel}+${TRANSFER_MINUTES} min to reach, ${best.spare} pallets spare after move`,
-      },
-    ];
+    const active = this.candidates(ctx, "ACTIVE");
+    const standby = this.candidates(ctx, "STANDBY");
+    const need = ctx.distressed.pallets;
+    const plan = single(active, need) ?? split(active, need) ?? single(standby, need) ?? split([...active, ...standby], need);
+    return plan ? [plan] : [];
   }
+
+  private candidates(ctx: RescueContext, status: string): Candidate[] {
+    const d = ctx.distressed;
+    return ctx.fleet
+      .filter((t) => t.truckId !== d.truckId && t.status === status)
+      .flatMap((t) => {
+        const travel = travelMinutes(ctx, t.hubId, d.hubId);
+        if (travel === null || travel + TRANSFER_MINUTES > ctx.minutesRemaining) return [];
+        return t.zones
+          .filter((z) => z.free > 0 && tempFits(z, d.reqTempMin, d.reqTempMax))
+          .map((z) => ({
+            truckId: t.truckId,
+            zoneId: z.zoneId,
+            free: z.free,
+            minutes: travel + TRANSFER_MINUTES,
+            code: `${t.truckCode}/${z.code}`,
+          }));
+      });
+  }
+}
+
+/** One zone that takes everything, or null. */
+function single(cands: Candidate[], need: number) {
+  const best = cands
+    .filter((c) => c.free >= need)
+    .map((c) => ({ ...c, score: c.minutes - Math.min(c.free - need, 10) }))
+    .sort((a, b) => a.score - b.score || a.zoneId - b.zoneId)[0];
+  if (!best) return null;
+  return {
+    moves: [{ toTruckId: best.truckId, toZoneId: best.zoneId, pallets: need }],
+    score: best.score,
+    rationale: `${best.code}: ${best.minutes} min to reach and load, ${best.free - need} pallets spare after move`,
+  };
+}
+
+/** Largest free zones first (= fewest zones), or null if all of them together are too small. */
+function split(cands: Candidate[], need: number) {
+  const used: Array<Candidate & { pallets: number }> = [];
+  let left = need;
+  for (const c of [...cands].sort((a, b) => b.free - a.free || a.minutes - b.minutes || a.zoneId - b.zoneId)) {
+    if (left === 0) break;
+    const pallets = Math.min(c.free, left);
+    used.push({ ...c, pallets });
+    left -= pallets;
+  }
+  if (left > 0 || used.length > MAX_MOVES) return null;
+  const truckCount = new Set(used.map((u) => u.truckId)).size;
+  return {
+    moves: used.map((u) => ({ toTruckId: u.truckId, toZoneId: u.zoneId, pallets: u.pallets })),
+    score: Math.max(...used.map((u) => u.minutes)) + 60 * (truckCount - 1),
+    rationale: `split: ${used.map((u) => `${u.pallets} on ${u.code}`).join(", ")}`,
+  };
 }
 
 /**

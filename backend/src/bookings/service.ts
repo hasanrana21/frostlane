@@ -4,6 +4,7 @@ import { allocations, shipments } from "../db/schema.js";
 import { runTx, pgError, PG } from "../db/tx.js";
 import { AppError } from "../http/errors.js";
 import { auditSuccess } from "../audit.js";
+import { departFullTrucks } from "../trucks/service.js";
 import { planAllocation } from "./allocate.js";
 import type { BookingRequest } from "./schema.js";
 
@@ -20,6 +21,7 @@ export type BookingResponse = {
     zoneCode: string;
     pallets: number;
   }>;
+  departedTrucks: string[]; // trucks this booking filled up: they left right away
 };
 
 export type BookingResult =
@@ -80,13 +82,14 @@ export function createBooking(req: BookingRequest, key: string, hash: string): P
     const truckIds = [...new Set(candidates.map((z) => z.truck_id))];
     const okTrucks = new Set<number>();
     if (truckIds.length > 0) {
-      const trucks = await tx.execute<{ id: number; status: string; at_origin: boolean }>(sql`
-        SELECT id, status, (current_hub_id IS NOT DISTINCT FROM origin_hub_id) AS at_origin
+      const trucks = await tx.execute<{ id: number; status: string; at_origin: boolean; in_time: boolean }>(sql`
+        SELECT id, status, (current_hub_id IS NOT DISTINCT FROM origin_hub_id) AS at_origin,
+               ${arrivesInTime(req)} AS in_time
         FROM trucks
         WHERE id IN (${sql.join(truckIds.map((i) => sql`${i}`), sql`, `)})
         ORDER BY id
-        FOR SHARE`);
-      for (const t of trucks.rows) if (t.status === "ACTIVE" && t.at_origin) okTrucks.add(t.id);
+        FOR NO KEY UPDATE`); // not FOR SHARE: step 5 may change the truck (it leaves when full)
+      for (const t of trucks.rows) if (t.status === "ACTIVE" && t.at_origin && t.in_time) okTrucks.add(t.id);
     }
     const usable = candidates.filter((z) => okTrucks.has(z.truck_id));
 
@@ -97,10 +100,7 @@ export function createBooking(req: BookingRequest, key: string, hash: string): P
     );
     if (!plan) {
       const available = usable.reduce((s, z) => s + Number(z.free), 0);
-      throw new AppError(409, "INSUFFICIENT_CAPACITY", "Not enough compatible free pallets", {
-        requested: req.pallets,
-        available,
-      });
+      throw await explainNoPlan(tx, req, available);
     }
 
     // 5. Reserve. The DB CHECK (reserved <= capacity) is the last safety net.
@@ -110,6 +110,9 @@ export function createBooking(req: BookingRequest, key: string, hash: string): P
         SET reserved_pallets = reserved_pallets + ${a.pallets}, updated_at = now()
         WHERE id = ${a.zoneId}`);
     }
+
+    const zoneTruck = new Map(usable.map((z) => [z.id, z.truck_id]));
+    const departed = await departFullTrucks(tx, [...new Set(plan.map((a) => zoneTruck.get(a.zoneId)!))]);
 
     // 6. Shipment (UNIQUE partner_id + shipment_ref) and its allocations.
     let shipmentId: number;
@@ -130,11 +133,7 @@ export function createBooking(req: BookingRequest, key: string, hash: string): P
       shipmentId = s!.id;
     } catch (err) {
       if (pgError(err).code === PG.UNIQUE_VIOLATION) {
-        throw new AppError(
-          409,
-          "DUPLICATE_SHIPMENT_REF",
-          "This partner already has a shipment with this shipmentRef",
-        );
+        throw duplicateRef();
       }
       throw err;
     }
@@ -160,6 +159,7 @@ export function createBooking(req: BookingRequest, key: string, hash: string): P
           pallets: a.pallets,
         };
       }),
+      departedTrucks: departed.map((t) => t.code),
     };
 
     // 7. Audit (same transaction) and the stored response for replays.
@@ -179,18 +179,70 @@ export function createBooking(req: BookingRequest, key: string, hash: string): P
   });
 }
 
+/**
+ * The cargo must arrive before it spoils: truck ETA <= now + spoilage window.
+ * Expects the trucks columns to be in scope (eta_at is unique to that table).
+ */
+const arrivesInTime = (req: BookingRequest) =>
+  sql`(eta_at <= now() + make_interval(mins => ${req.spoilageWindowMinutes}))`;
+
+/**
+ * Nothing could be allocated: find the most useful reason. Only runs on the failure path
+ * and after the zone locks, so a competing booking of the same shipment is already visible.
+ * "No space, retry later" would be wrong advice for the first three.
+ */
+async function explainNoPlan(tx: Tx, req: BookingRequest, available: number): Promise<AppError> {
+  const dup = await tx.execute(sql`
+    SELECT 1 FROM shipments WHERE partner_id = ${req.partnerId} AND shipment_ref = ${req.shipmentRef}`);
+  if (dup.rows.length > 0) return duplicateRef();
+
+  const found = await tx.execute<{ id: number }>(sql`
+    SELECT id FROM hubs WHERE id IN (${req.originHubId}, ${req.destinationHubId})`);
+  const known = new Set(found.rows.map((h) => h.id));
+  const unknown = [req.originHubId, req.destinationHubId].filter((h) => !known.has(h));
+  if (unknown.length > 0) {
+    return new AppError(404, "HUB_NOT_FOUND", `Hub ${unknown.join(", ")} does not exist`);
+  }
+
+  // Free space on trucks that fit in every way except the arrival time.
+  const late = await tx.execute<{ free: number }>(sql`
+    SELECT COALESCE(SUM(z.capacity_pallets - z.reserved_pallets), 0)::int AS free
+    FROM truck_zones z JOIN trucks t ON t.id = z.truck_id
+    WHERE ${fits(req)} AND NOT ${arrivesInTime(req)}`);
+  const tooLate = late.rows[0]!.free;
+  if (available + tooLate >= req.pallets) {
+    return new AppError(409, "ARRIVES_TOO_LATE", "Trucks with free space would arrive after the cargo spoils", {
+      requested: req.pallets,
+      available,
+      availableButTooLate: tooLate,
+    });
+  }
+  return new AppError(409, "INSUFFICIENT_CAPACITY", "Not enough compatible free pallets", {
+    requested: req.pallets,
+    available,
+  });
+}
+
+const duplicateRef = () =>
+  new AppError(409, "DUPLICATE_SHIPMENT_REF", "This partner already has a shipment with this shipmentRef");
+
+/** Route, truck and temperature rules shared by the lock query and explainNoPlan. */
+const fits = (req: BookingRequest) => sql`
+  t.origin_hub_id = ${req.originHubId}
+  AND t.destination_hub_id = ${req.destinationHubId}
+  AND t.current_hub_id = t.origin_hub_id
+  AND t.status = 'ACTIVE'
+  AND z.temp_min >= ${req.reqTempMin}
+  AND z.temp_max <= ${req.reqTempMax}`;
+
 async function lockCandidateZones(tx: Tx, req: BookingRequest): Promise<CandidateZone[]> {
   const res = await tx.execute<CandidateZone>(sql`
     SELECT z.id, z.truck_id, t.code AS truck_code, z.code AS zone_code,
            z.capacity_pallets - z.reserved_pallets AS free
     FROM truck_zones z
     JOIN trucks t ON t.id = z.truck_id
-    WHERE t.origin_hub_id = ${req.originHubId}
-      AND t.destination_hub_id = ${req.destinationHubId}
-      AND t.current_hub_id = t.origin_hub_id
-      AND t.status = 'ACTIVE'
-      AND z.temp_min >= ${req.reqTempMin}
-      AND z.temp_max <= ${req.reqTempMax}
+    WHERE ${fits(req)}
+      AND ${arrivesInTime(req)}
       AND z.capacity_pallets - z.reserved_pallets > 0
     ORDER BY z.id ASC
     FOR UPDATE OF z`);

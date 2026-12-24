@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-
-const id = z.number().int().positive();
+import { dbId } from "../http/ids.js";
 
 export const BookingRequest = z
   .object({
@@ -12,8 +11,8 @@ export const BookingRequest = z
     reqTempMin: z.number().int().min(-60).max(30),
     reqTempMax: z.number().int().min(-60).max(30),
     spoilageWindowMinutes: z.number().int().positive().max(60 * 24 * 14),
-    originHubId: id,
-    destinationHubId: id,
+    originHubId: dbId,
+    destinationHubId: dbId,
   })
   .strict()
   .refine((b) => b.reqTempMin <= b.reqTempMax, {

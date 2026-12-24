@@ -1,5 +1,6 @@
 <script setup lang="ts">
-export type TabId = "capacity" | "booking" | "simulators" | "incidents" | "audit";
+import { tr } from "../composables/useLang";
+export type TabId = "scenarios" | "capacity" | "booking" | "simulators" | "incidents" | "audit";
 
 defineProps<{ tabs: Array<{ id: TabId; label: string }> }>();
 const current = defineModel<TabId>({ required: true });
@@ -15,7 +16,7 @@ function onKey(e: KeyboardEvent, tabs: Array<{ id: TabId }>) {
 
 <template>
   <nav class="border-b border-slate-200 bg-white">
-    <div role="tablist" aria-label="Console sections" class="mx-auto flex max-w-6xl gap-1 overflow-x-auto px-4">
+    <div role="tablist" :aria-label="tr('Pages', 'পেজসমূহ')" class="mx-auto flex max-w-6xl flex-wrap gap-x-1 px-4">
       <button
         v-for="t in tabs"
         :id="`tab-${t.id}`"

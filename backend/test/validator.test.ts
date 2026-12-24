@@ -90,6 +90,23 @@ describe("planner output is untrusted", () => {
     expect(await new LocalScorerPlanner().propose(ctx({ minutesRemaining: 10 }))).toEqual([]);
   });
 
+  it("LocalScorerPlanner: one truck, then a split, then standby", async () => {
+    const need = (pallets: number, over: Partial<RescueContext> = {}) =>
+      ctx({ distressed: { ...ctx().distressed, pallets }, ...over });
+    const standby = { truckId: 6, truckCode: "SPARE", status: "STANDBY", hubId: 1, zones: [z(60, "CHILLED", 20)] };
+    const fleet = [...ctx().fleet, standby];
+    const run = async (c: RescueContext) => {
+      const [p] = PlannerOutput.parse(await new LocalScorerPlanner().propose(c));
+      if (p) expect(validatePlan(p, c).ok).toBe(true);
+      return p?.moves.map((m) => [m.toTruckId, m.pallets]);
+    };
+    expect(await run(need(9, { fleet }))).toEqual([[3, 9]]); // FAR alone, standby is not touched
+    expect(await run(need(14, { fleet }))).toEqual([[3, 10], [2, 4]]); // FAR + NEAR
+    expect(await run(need(18, { fleet }))).toEqual([[6, 18]]); // 16 on normal trucks: standby
+    expect(await run(need(30, { fleet }))).toEqual([[6, 20], [3, 10]]); // everything together
+    expect(await run(need(40, { fleet }))).toBeUndefined(); // 36 free in total
+  });
+
   it("UnsafeAiSimulator plans are all rejected", async () => {
     const out = PlannerOutput.parse(await new UnsafeAiSimulator().propose(ctx()));
     expect(out.length).toBeGreaterThan(0);

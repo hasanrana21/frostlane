@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from "vue";
+import { statusWords } from "../utils/words";
 
 const props = defineProps<{ status: string }>();
 
@@ -45,6 +46,7 @@ const cls = computed(() => COLORS[props.status] ?? GREY);
   <span
     class="inline-flex items-center whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-medium ring-1 ring-inset"
     :class="cls"
-    >{{ status }}</span
+    :title="status"
+    >{{ statusWords(status) }}</span
   >
 </template>

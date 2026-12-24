@@ -7,6 +7,7 @@ import { pool } from "../db/client.js";
 import { SEED_LOCK_ID, seedInto } from "../db/seed.js";
 import { auditSuccess } from "../audit.js";
 import { AppError, parseInput } from "../http/errors.js";
+import { dbId } from "../http/ids.js";
 
 // ---- Simulator helpers -------------------------------------------------------------
 // Every simulated request goes through app.inject(): the real route, Zod validation,
@@ -24,13 +25,15 @@ type ZoneRow = {
 };
 
 const SURGE_TRUCK = "T-SURGE";
+const ALERT_TRUCK = "T-B-SICK";
 const CHILLED = { reqTempMin: 2, reqTempMax: 8 };
 
 const FlashSurgeBody = z
   .object({ count: z.number().int().min(1).max(100).default(20), pallets: z.number().int().min(1).max(10).default(1) })
   .strict();
 const RetryStormBody = z.object({ count: z.number().int().min(2).max(100).default(20) }).strict();
-const DualApproveBody = z.object({ incidentId: z.number().int().positive() }).strict();
+const AlertStormBody = z.object({ count: z.number().int().min(2).max(100).default(20) }).strict();
+const DualApproveBody = z.object({ incidentId: dbId }).strict();
 
 /** JSON with object keys sorted: a replay comes back from jsonb with a different key order. */
 function canonical(v: unknown): string {
@@ -204,6 +207,51 @@ export async function demoRoutes(app: FastifyInstance): Promise<void> {
       otherStatuses: countBy(others.map((r) => `${r.status} ${r.body?.error ?? "UNKNOWN"}`)),
       distinctResponses: new Set(ok.map((r) => canonical(r.body))).size,
       shipmentId: (created[0] ?? ok[0])?.body?.shipmentId ?? null,
+    };
+  });
+
+  /**
+   * POST /demo/alert-storm: a failing sensor on T-B-SICK, in two waves.
+   *   1. the SAME alert (one eventId) `count` times in parallel  -> stored once, rest replayed
+   *   2. `count` DIFFERENT alerts for the same failure in parallel -> all stored, but still
+   *      only one open incident per shipment on the truck.
+   */
+  app.post("/demo/alert-storm", async (req) => {
+    const { count } = parseInput(AlertStormBody, req.body ?? {}, "alert-storm request");
+    const truckId = (await allZones()).find((z) => z.truckCode === ALERT_TRUCK)?.truckId;
+    if (truckId === undefined) throw new AppError(404, "SCENARIO_NOT_FOUND", `Truck ${ALERT_TRUCK} not found`);
+
+    const openIncidents = async () =>
+      ((await call("GET", "/incidents")).body.incidents as Array<{ truckId: number; status: string }>).filter(
+        (i) => i.truckId === truckId && i.status !== "RESOLVED" && i.status !== "DISMISSED",
+      ).length;
+    const wave = async (eventId: (i: number) => string) => {
+      const rs = await Promise.all(
+        Array.from({ length: count }, (_, i) =>
+          call("POST", "/alerts", { eventId: eventId(i), truckId, type: "COOLING_FAILURE" }),
+        ),
+      );
+      return {
+        sent: count,
+        stored: rs.filter((r) => r.status === 201).length,
+        replayed: rs.filter((r) => r.status === 200 && r.headers["idempotent-replayed"] === "true").length,
+        errors: countBy(rs.filter((r) => r.status >= 300).map((r) => `${r.status} ${r.body?.error ?? "UNKNOWN"}`)),
+      };
+    };
+
+    const run = runId();
+    const openIncidentsBefore = await openIncidents();
+    const sameAlert = await wave(() => `storm-${run}`);
+    const differentAlerts = await wave((i) => `storm-${run}-${i + 1}`);
+    const loaded = (await call("GET", "/admin/allocations")).body.allocations as Array<{ truckId: number }>;
+    return {
+      runId: run,
+      truckCode: ALERT_TRUCK,
+      shipmentsOnTruck: loaded.filter((a) => a.truckId === truckId).length,
+      sameAlert,
+      differentAlerts,
+      openIncidentsBefore,
+      openIncidentsAfter: await openIncidents(),
     };
   });
 

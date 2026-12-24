@@ -13,10 +13,13 @@ export type Zone = {
   truckCode: string;
   truckStatus: string;
   currentHubId: number | null;
+  minutesToArrival: number;
   originHubId: number;
   originCode: string;
+  originName: string;
   destinationHubId: number;
   destinationCode: string;
+  destinationName: string;
 };
 
 export type TruckAllocation = {
@@ -44,6 +47,7 @@ export type BookingAllocation = {
 };
 
 export type BookingResponse = {
+  departedTrucks?: string[]; // missing in answers stored before this field existed
   shipmentId: number;
   partnerId: string;
   shipmentRef: string;
@@ -53,6 +57,7 @@ export type BookingResponse = {
 };
 
 export type Incident = {
+  hubName: string; // last city the broken truck left
   id: number;
   status: string;
   version: number;
@@ -143,6 +148,17 @@ export type RetryStormResult = {
   otherStatuses: Record<string, number>;
   distinctResponses: number;
   shipmentId: number | null;
+};
+
+export type AlertWave = { sent: number; stored: number; replayed: number; errors: Record<string, number> };
+export type AlertStormResult = {
+  runId: string;
+  truckCode: string;
+  shipmentsOnTruck: number;
+  sameAlert: AlertWave;
+  differentAlerts: AlertWave;
+  openIncidentsBefore: number;
+  openIncidentsAfter: number;
 };
 
 export type DualApproveResult = {

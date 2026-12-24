@@ -27,7 +27,7 @@ export async function alertRoutes(app: FastifyInstance): Promise<void> {
           action: "alert.ingest",
           entityType: "alert",
           entityId: null,
-          outcome: "FAILED",
+          outcome: appErr?.code === "EVENT_ID_REUSED" ? "CONFLICT" : "FAILED",
           details: { reason: appErr?.code ?? "INTERNAL", status: appErr?.status ?? 500, request: rawBody ?? null },
         },
         req.log,

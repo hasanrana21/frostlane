@@ -29,6 +29,13 @@
       "when": 1797763981242,
       "tag": "0003_m4_approve",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1798110155663,
+      "tag": "0004_standby_trucks",
+      "breakpoints": true
     }
   ]
 }

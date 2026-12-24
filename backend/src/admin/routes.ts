@@ -77,8 +77,9 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
              z.capacity_pallets - z.reserved_pallets AS "free",
              t.id AS "truckId", t.code AS "truckCode", t.status AS "truckStatus",
              t.current_hub_id AS "currentHubId",
-             o.id AS "originHubId", o.code AS "originCode",
-             d.id AS "destinationHubId", d.code AS "destinationCode"
+             GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (t.eta_at - now())) / 60))::int AS "minutesToArrival",
+             o.id AS "originHubId", o.code AS "originCode", o.name AS "originName",
+             d.id AS "destinationHubId", d.code AS "destinationCode", d.name AS "destinationName"
       FROM truck_zones z
       JOIN trucks t ON t.id = z.truck_id
       JOIN hubs o ON o.id = t.origin_hub_id

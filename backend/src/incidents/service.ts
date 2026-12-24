@@ -113,7 +113,7 @@ export async function proposeRescue(incidentId: number, plannerName: string): Pr
       next = "ESCALATED";
       escalationReason =
         plans.length === 0
-          ? `NO_FEASIBLE_RESCUE: no ACTIVE truck has a fitting zone with ${fresh.ctx.distressed.pallets} free pallets ` +
+          ? `NO_FEASIBLE_RESCUE: ACTIVE and STANDBY trucks together have no fitting space for ${fresh.ctx.distressed.pallets} pallets ` +
             `that can arrive within ${fresh.ctx.minutesRemaining} min (travel + ${TRANSFER_MINUTES} min transfer)`
           : `LOCAL_PLAN_REJECTED: ${[...new Set(plans.flatMap((p) => p.validation.reasons))].join(",")}`;
     }
@@ -142,6 +142,20 @@ export async function proposeRescue(incidentId: number, plannerName: string): Pr
   });
 }
 
+/**
+ * Try again for every emergency that had no rescue: trucks get free space or come back into
+ * service later. Finding nothing changes nothing (ESCALATED stays ESCALATED, no audit row);
+ * finding a plan moves the incident to PLAN_PROPOSED, and a person still has to approve it.
+ */
+export async function retryEscalated(onError: (err: unknown, incidentId: number) => void): Promise<void> {
+  const open = await db.execute<{ id: number }>(sql`
+    SELECT id FROM incidents WHERE status = 'ESCALATED' AND deadline_at > now() ORDER BY deadline_at`);
+  for (const i of open.rows) {
+    // One failing incident (e.g. closed a moment ago) must not stop the others.
+    await proposeRescue(i.id, "local").catch((err) => onError(err, i.id));
+  }
+}
+
 const INCIDENT_SELECT = sql`
   SELECT i.id, i.status, i.version, i.deadline_at AS "deadlineAt",
          GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (i.deadline_at - now())) / 60))::int AS "minutesRemaining",
@@ -151,13 +165,15 @@ const INCIDENT_SELECT = sql`
          s.id AS "shipmentId", s.partner_id AS "partnerId", s.shipment_ref AS "shipmentRef",
          s.req_temp_min AS "reqTempMin", s.req_temp_max AS "reqTempMax", s.status AS "shipmentStatus",
          z.id AS "zoneId", z.code AS "zoneCode", t.id AS "truckId", t.code AS "truckCode", t.status AS "truckStatus",
+         h.name AS "hubName",
          (SELECT count(*)::int FROM rescue_plans p WHERE p.incident_id = i.id) AS "planCount"
   FROM incidents i
   JOIN alerts al ON al.id = i.alert_id
   JOIN allocations a ON a.id = i.allocation_id
   JOIN shipments s ON s.id = a.shipment_id
   JOIN truck_zones z ON z.id = a.truck_zone_id
-  JOIN trucks t ON t.id = z.truck_id`;
+  JOIN trucks t ON t.id = z.truck_id
+  JOIN hubs h ON h.id = COALESCE(t.current_hub_id, t.origin_hub_id)`;
 
 export async function listIncidents(): Promise<unknown[]> {
   return (await db.execute(sql`${INCIDENT_SELECT} ORDER BY i.id DESC`)).rows;
