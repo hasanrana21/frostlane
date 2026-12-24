@@ -13,9 +13,17 @@ const HUBS = [
   { code: "CTG", name: "Chattogram" },
   { code: "SYL", name: "Sylhet" },
   { code: "KHL", name: "Khulna" },
+  { code: "RAJ", name: "Rajshahi" },
+  { code: "RGP", name: "Rangpur" },
+  { code: "BAR", name: "Barishal" },
+  { code: "MYM", name: "Mymensingh" },
+  { code: "CUM", name: "Cumilla" },
+  { code: "CXB", name: "Cox's Bazar" },
 ];
 
-// Travel minutes, one entry per unordered pair; both directions are seeded.
+// Travel minutes (rough estimates), one entry per unordered pair; both directions are seeded.
+// Every pair of hubs needs one: without it a truck can never rescue between the two.
+// Nothing new may be closer than 165 min to SYL, or it would join scenario B.
 const TRAVEL: Array<[string, string, number]> = [
   ["DHK", "CTG", 300],
   ["DHK", "SYL", 240],
@@ -23,6 +31,19 @@ const TRAVEL: Array<[string, string, number]> = [
   ["CTG", "SYL", 420],
   ["CTG", "KHL", 540],
   ["SYL", "KHL", 480],
+  ["DHK", "RAJ", 300], ["DHK", "RGP", 360], ["DHK", "BAR", 210],
+  ["DHK", "MYM", 150], ["DHK", "CUM", 120], ["DHK", "CXB", 540],
+  ["CTG", "RAJ", 600], ["CTG", "RGP", 660], ["CTG", "BAR", 360],
+  ["CTG", "MYM", 450], ["CTG", "CUM", 180], ["CTG", "CXB", 210],
+  ["SYL", "RAJ", 540], ["SYL", "RGP", 600], ["SYL", "BAR", 450],
+  ["SYL", "MYM", 300], ["SYL", "CUM", 240], ["SYL", "CXB", 600],
+  ["KHL", "RAJ", 300], ["KHL", "RGP", 480], ["KHL", "BAR", 180],
+  ["KHL", "MYM", 420], ["KHL", "CUM", 390], ["KHL", "CXB", 750],
+  ["RAJ", "RGP", 240], ["RAJ", "BAR", 420], ["RAJ", "MYM", 330], ["RAJ", "CUM", 420], ["RAJ", "CXB", 810],
+  ["RGP", "BAR", 540], ["RGP", "MYM", 330], ["RGP", "CUM", 480], ["RGP", "CXB", 870],
+  ["BAR", "MYM", 360], ["BAR", "CUM", 270], ["BAR", "CXB", 570],
+  ["MYM", "CUM", 270], ["MYM", "CXB", 660],
+  ["CUM", "CXB", 390],
 ];
 
 const FROZEN = { kind: "FROZEN" as const, tempMin: -25, tempMax: -18 };
@@ -64,6 +85,79 @@ const TRUCKS: TruckSeed[] = [
     code: "T-105", status: "MAINTENANCE", origin: "KHL", destination: "DHK", atOrigin: true,
     etaInterval: "8 hours",
     zones: [{ ...CHILLED, code: "Z1", capacity: 12 }],
+  },
+  // Everyday trucks on more routes. They must stay off the scenario routes DHK->KHL, KHL->CTG
+  // and KHL->DHK, which rely on having exactly the trucks listed for them.
+  {
+    code: "T-201", status: "ACTIVE", origin: "DHK", destination: "RAJ", atOrigin: true,
+    etaInterval: "6 hours",
+    zones: [{ ...FROZEN, code: "Z1", capacity: 10 }, { ...CHILLED, code: "Z2", capacity: 14 }],
+  },
+  {
+    code: "T-202", status: "ACTIVE", origin: "DHK", destination: "RGP", atOrigin: true,
+    etaInterval: "7 hours",
+    zones: [{ ...CHILLED, code: "Z1", capacity: 18 }],
+  },
+  {
+    code: "T-203", status: "ACTIVE", origin: "DHK", destination: "BAR", atOrigin: true,
+    etaInterval: "4 hours",
+    zones: [{ ...FROZEN, code: "Z1", capacity: 8 }, { ...CHILLED, code: "Z2", capacity: 8 }],
+  },
+  {
+    code: "T-204", status: "ACTIVE", origin: "DHK", destination: "MYM", atOrigin: true,
+    etaInterval: "3 hours",
+    zones: [{ ...CHILLED, code: "Z1", capacity: 12 }],
+  },
+  {
+    code: "T-205", status: "ACTIVE", origin: "DHK", destination: "CUM", atOrigin: true,
+    etaInterval: "3 hours",
+    zones: [{ ...FROZEN, code: "Z1", capacity: 12 }, { ...CHILLED, code: "Z2", capacity: 8 }],
+  },
+  {
+    code: "T-206", status: "ACTIVE", origin: "DHK", destination: "CXB", atOrigin: true,
+    etaInterval: "10 hours",
+    zones: [{ ...FROZEN, code: "Z1", capacity: 16 }],
+  },
+  // Fish and shrimp from the coast.
+  {
+    code: "T-207", status: "ACTIVE", origin: "CXB", destination: "DHK", atOrigin: true,
+    etaInterval: "10 hours",
+    zones: [{ ...FROZEN, code: "Z1", capacity: 14 }, { ...CHILLED, code: "Z2", capacity: 10 }],
+  },
+  {
+    code: "T-208", status: "ACTIVE", origin: "CTG", destination: "CXB", atOrigin: true,
+    etaInterval: "5 hours",
+    zones: [{ ...CHILLED, code: "Z1", capacity: 12 }],
+  },
+  {
+    code: "T-209", status: "ACTIVE", origin: "CTG", destination: "CUM", atOrigin: true,
+    etaInterval: "4 hours",
+    zones: [{ ...FROZEN, code: "Z1", capacity: 10 }, { ...CHILLED, code: "Z2", capacity: 10 }],
+  },
+  {
+    code: "T-210", status: "ACTIVE", origin: "RAJ", destination: "DHK", atOrigin: true,
+    etaInterval: "6 hours",
+    zones: [{ ...CHILLED, code: "Z1", capacity: 16 }],
+  },
+  {
+    code: "T-211", status: "ACTIVE", origin: "RGP", destination: "DHK", atOrigin: true,
+    etaInterval: "7 hours",
+    zones: [{ ...FROZEN, code: "Z1", capacity: 12 }, { ...CHILLED, code: "Z2", capacity: 12 }],
+  },
+  {
+    code: "T-212", status: "ACTIVE", origin: "BAR", destination: "DHK", atOrigin: true,
+    etaInterval: "5 hours",
+    zones: [{ ...CHILLED, code: "Z1", capacity: 10 }],
+  },
+  {
+    code: "T-213", status: "ACTIVE", origin: "RGP", destination: "RAJ", atOrigin: true,
+    etaInterval: "5 hours",
+    zones: [{ ...CHILLED, code: "Z1", capacity: 8 }],
+  },
+  {
+    code: "T-214", status: "ACTIVE", origin: "MYM", destination: "SYL", atOrigin: true,
+    etaInterval: "6 hours",
+    zones: [{ ...FROZEN, code: "Z1", capacity: 8 }, { ...CHILLED, code: "Z2", capacity: 8 }],
   },
   // Flash-surge scenario: the only chilled truck on DHK->KHL, exactly 10 free pallets.
   {
@@ -120,8 +214,8 @@ const TRUCKS: TruckSeed[] = [
   },
   // ---- One empty standby truck per hub: the last resort when no normal truck can rescue ----
   // The destination is only a placeholder; approving a rescue replaces it.
-  ...[["DHK", "CTG"], ["CTG", "DHK"], ["SYL", "DHK"], ["KHL", "DHK"]].map(([hub, dest]): TruckSeed => ({
-    code: `T-STANDBY-${hub}`, status: "STANDBY", origin: hub!, destination: dest!, atOrigin: true,
+  ...HUBS.map(({ code: hub }): TruckSeed => ({
+    code: `T-STANDBY-${hub}`, status: "STANDBY", origin: hub, destination: hub === "DHK" ? "CTG" : "DHK", atOrigin: true,
     etaInterval: "8 hours",
     zones: [{ ...FROZEN, code: "Z1", capacity: 10 }, { ...CHILLED, code: "Z2", capacity: 10 }],
   })),

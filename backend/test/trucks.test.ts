@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { CHILLED, api, hubIds, incidentsForTruck, invariants, reset, truck } from "./helpers.js";
+import { CHILLED, api, hubIds, incidentsForTruck, invariants, reset, truck, zones } from "./helpers.js";
 
 let hub: Record<string, number>;
 const OP = { "x-operator-id": "tester" };
@@ -112,11 +112,9 @@ describe("rescue when no single normal truck fits", () => {
   it("shares the cargo between several trucks", async () => {
     const r = await book({ originHubId: hub.SYL, destinationHubId: hub.CTG, pallets: 10 });
     expect(r.status).toBe(201);
-    // T-B-RESCUE breaks with 10 pallets; use up T-101 so that no single truck has 10 free.
-    await book({ pallets: 20 }); // T-102 full, T-101 has 8 left
-    await book({ destinationHubId: hub.KHL, pallets: 5 }); // T-SURGE has 5 left
-    const ctg = await truck("T-103");
-    await api("POST", "/alerts", { eventId: "ctg-out", truckId: ctg.id, type: "COOLING_FAILURE" });
+    // Break every other truck that could take all 10 alone, so the cargo has to be shared.
+    const big = (await zones()).filter((z) => z.kind === "CHILLED" && z.truckStatus === "ACTIVE" && z.free >= 10);
+    for (const code of new Set(big.map((z) => z.truckCode))) await breakTruck(code);
     const id = await breakTruck("T-B-RESCUE");
 
     const p = await propose(id);
@@ -141,6 +139,13 @@ describe("rescue when no single normal truck fits", () => {
     expect(after.zones[0]!.currentHubId).toBeNull();
     expect(after.zones[0]!.destinationCode).toBe("DHK");
     expect((await invariants()).ok).toBe(true);
+  });
+
+  it("every hub has a standby truck", async () => {
+    const zs = await zones();
+    const hubs = Object.keys(await hubIds());
+    expect(hubs.length).toBe(10);
+    for (const h of hubs) expect(zs.some((z) => z.truckStatus === "STANDBY" && z.originCode === h), h).toBe(true);
   });
 
   it("standby trucks take no bookings", async () => {

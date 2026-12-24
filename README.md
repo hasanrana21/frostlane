@@ -21,6 +21,7 @@ Open http://localhost:8080. On the first page, **Trucks**, choose two cities and
 
 - Schema: `backend/src/db/schema.ts` (Drizzle ORM). SQL migrations live in `backend/drizzle/`.
 - On startup the backend applies pending migrations, then runs the seed (set `SEED_ON_START=false` to skip).
+- The seed has 10 cities, an estimated travel time between every two of them, 27 trucks with a route and one standby truck per city. New seed rows are added to an existing database on the next start.
 - The seed is idempotent (`ON CONFLICT DO NOTHING` on natural keys) and uses only relative times (`now() + interval`).
 - `audit_log` is append-only: a DB trigger blocks `UPDATE`, `DELETE` and `TRUNCATE`.
 

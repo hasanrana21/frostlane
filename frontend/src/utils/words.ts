@@ -194,6 +194,12 @@ const CITIES: Words = {
   Chattogram: ["Chattogram", "চট্টগ্রাম"],
   Sylhet: ["Sylhet", "সিলেট"],
   Khulna: ["Khulna", "খুলনা"],
+  Rajshahi: ["Rajshahi", "রাজশাহী"],
+  Rangpur: ["Rangpur", "রংপুর"],
+  Barishal: ["Barishal", "বরিশাল"],
+  Mymensingh: ["Mymensingh", "ময়মনসিংহ"],
+  Cumilla: ["Cumilla", "কুমিল্লা"],
+  "Cox's Bazar": ["Cox's Bazar", "কক্সবাজার"],
 };
 export const cityWords = (name: string) => pick(CITIES, name);
 
