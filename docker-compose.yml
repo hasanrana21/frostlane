@@ -15,6 +15,7 @@ services:
 
   backend:
     build: ./backend
+    restart: on-failure
     environment:
       PORT: 3000
       DATABASE_URL: postgres://${POSTGRES_USER:-frostlane}:${POSTGRES_PASSWORD:-frostlane}@postgres:5432/${POSTGRES_DB:-frostlane}
