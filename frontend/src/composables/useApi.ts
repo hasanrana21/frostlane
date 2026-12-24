@@ -28,7 +28,8 @@ export async function request<T>(
   const { operator } = useOperator();
   const headers: Record<string, string> = { accept: "application/json" };
   if (body !== undefined) headers["content-type"] = "application/json";
-  if (operator.value.trim()) headers["x-operator-id"] = operator.value.trim();
+  // Headers only allow Latin characters: encode, so a name like "রানা" works too.
+  if (operator.value.trim()) headers["x-operator-id"] = encodeURIComponent(operator.value.trim());
   if (opts.idempotencyKey) headers["idempotency-key"] = opts.idempotencyKey;
 
   let res: Response;
@@ -59,6 +60,8 @@ export async function request<T>(
       message?: string;
       details?: Record<string, unknown>;
     };
+    // nginx answers 502/504 with its own HTML page when the backend is down.
+    if (!e.error && res.status >= 502) throw new ApiError(res.status, "SERVER_DOWN", "The server is not answering");
     throw new ApiError(
       res.status,
       e.error ?? `HTTP_${res.status}`,

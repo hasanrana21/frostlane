@@ -15,8 +15,10 @@ export type Zone = {
   currentHubId: number | null;
   originHubId: number;
   originCode: string;
+  originName: string;
   destinationHubId: number;
   destinationCode: string;
+  destinationName: string;
 };
 
 export type TruckAllocation = {
@@ -143,6 +145,17 @@ export type RetryStormResult = {
   otherStatuses: Record<string, number>;
   distinctResponses: number;
   shipmentId: number | null;
+};
+
+export type AlertWave = { sent: number; stored: number; replayed: number; errors: Record<string, number> };
+export type AlertStormResult = {
+  runId: string;
+  truckCode: string;
+  shipmentsOnTruck: number;
+  sameAlert: AlertWave;
+  differentAlerts: AlertWave;
+  openIncidentsBefore: number;
+  openIncidentsAfter: number;
 };
 
 export type DualApproveResult = {

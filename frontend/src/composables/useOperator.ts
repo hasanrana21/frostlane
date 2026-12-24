@@ -1,13 +1,14 @@
 import { ref, watch } from "vue";
 
 const STORAGE_KEY = "frostlane.operator";
+const DEFAULT_NAME = "Dispatcher 1"; // so a first-time user can approve without setup
 
 // localStorage can throw (private mode, disabled storage): never let that break the app.
 function load(): string {
   try {
-    return localStorage.getItem(STORAGE_KEY) ?? "";
+    return localStorage.getItem(STORAGE_KEY) ?? DEFAULT_NAME;
   } catch {
-    return "";
+    return DEFAULT_NAME;
   }
 }
 

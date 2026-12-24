@@ -15,9 +15,9 @@ defineProps<{
 <template>
   <div aria-live="polite">
     <p v-if="loading && !hasData" class="py-6 text-center text-sm text-slate-500">Loading…</p>
-    <ErrorBox v-else-if="error && !hasData" :error="error" title="Could not load data" />
+    <ErrorBox v-else-if="error && !hasData" :error="error" title="Could not load this page" />
     <template v-else>
-      <ErrorBox v-if="error" :error="error" title="Refresh failed (showing last data)" class="mb-3" />
+      <ErrorBox v-if="error" :error="error" title="Could not update. This is the last known information." class="mb-3" />
       <p v-if="empty" class="py-6 text-center text-sm text-slate-500">{{ emptyText ?? "Nothing here yet." }}</p>
       <slot v-else />
     </template>

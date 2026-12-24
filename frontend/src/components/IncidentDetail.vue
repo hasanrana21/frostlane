@@ -4,10 +4,12 @@ import { ApiError, toApiError, useApi } from "../composables/useApi";
 import { useOperator } from "../composables/useOperator";
 import { usePolling } from "../composables/usePolling";
 import { newKey } from "../utils/id";
+import { ALERT_WORDS, actorWords, duration, kindWords, plural, reasonWords, tempRange } from "../utils/words";
 import type { DualApproveResult, IncidentDetail, Plan, Zone } from "../types";
 import AsyncState from "./AsyncState.vue";
 import ErrorBox from "./ErrorBox.vue";
 import StatusBadge from "./StatusBadge.vue";
+import TechDetails from "./TechDetails.vue";
 
 const props = defineProps<{ incidentId: number; zones: Zone[] }>();
 const emit = defineEmits<{ changed: [] }>();
@@ -24,51 +26,63 @@ const proposedCount = computed(() => inc.value?.plans.filter((p) => p.status ===
 const zoneById = computed(() => new Map(props.zones.map((z) => [z.zoneId, z])));
 const moveLabel = (m: Plan["moves"][number]) => {
   const z = zoneById.value.get(m.toZoneId);
-  return z ? `${z.truckCode} / ${z.zoneCode}` : `truck #${m.toTruckId} / zone #${m.toZoneId}`;
+  return z ? `truck ${z.truckCode} (${kindWords(z.kind).toLowerCase()} section)` : `truck number ${m.toTruckId}`;
 };
+
+/** Why a plan was not used: name the decision that replaced it. */
+const supersededBy = computed(() => {
+  const win = inc.value?.plans.find((p) => p.status === "APPROVED");
+  return win ? `Not used, because ${actorWords(win.decidedBy ?? "")} approved plan ${planNo(win)}.` : "Not used.";
+});
+/** 1, 2, 3 within this emergency instead of the database id. */
+const planNo = (p: Plan) => inc.value!.plans.findIndex((x) => x.id === p.id) + 1;
+const planNoById = (id: unknown) => (inc.value?.plans.findIndex((x) => x.id === id) ?? -1) + 1 || "?";
+const planSource = (p: Plan) =>
+  p.source === "MANUAL"
+    ? `chosen by ${actorWords(p.createdBy)}`
+    : p.validation.planner === "unsafe-ai"
+      ? "from the careless AI (test)"
+      : "from the rescue planner";
 
 // One action at a time; `busy` names it so only that button shows "…".
 const busy = ref<string | null>(null);
-type Notice = { kind: "ok" | "warn" | "error"; title: string; lines: string[]; error?: ApiError };
+type Notice = { kind: "ok" | "warn" | "error"; title: string; lines: string[]; error?: ApiError; tech?: Record<string, unknown> };
 const notice = ref<Notice | null>(null);
 
-/** Turn an API error into a clear message; 409s get their own wording. */
-function explain(e: ApiError, action: string): Notice {
+/** Turn an API error into a clear message. */
+function explain(e: ApiError): Notice {
   const d = e.details ?? {};
+  const reasons = Array.isArray(d.reasons) ? (d.reasons as string[]).map(reasonWords) : [];
+  const tech = { status: e.status, code: e.code, message: e.message, ...d };
   if (e.code === "PLAN_STALE") {
-    const reasons = Array.isArray(d.reasons) ? (d.reasons as string[]).join(", ") : "";
     return {
       kind: "warn",
-      title: "409 PLAN_STALE — the plan is no longer valid",
-      lines: [`The data changed since the plan was proposed. Reasons: ${reasons || "n/a"}. Propose again.`],
+      title: "This plan is out of date, so nothing was moved",
+      lines: [...reasons, "Press “Find a safe truck” to get a new plan."],
+      tech,
     };
   }
   if (e.code === "REJECTED_CONFLICT") {
     return {
       kind: "warn",
-      title: "409 Conflict — someone else changed this incident first",
-      lines: [
-        e.message,
-        `Now: status ${String(d.currentStatus ?? "?")}, version ${String(d.currentVersion ?? "?")}` +
-          (d.approvedPlanId ? `, approved plan #${String(d.approvedPlanId)}` : ""),
-        "The view has been refreshed.",
-      ],
+      title: "Someone else was faster",
+      lines: ["This emergency changed before your decision arrived, so yours was not used. The page now shows the latest situation."],
+      tech,
     };
   }
   if (e.code === "PLAN_INVALID") {
-    const reasons = Array.isArray(d.reasons) ? (d.reasons as string[]).join(", ") : "";
-    return { kind: "error", title: `422 Override rejected by the validator: ${reasons}`, lines: [], error: e };
+    return { kind: "warn", title: "The safety check blocked this truck. Nothing was moved.", lines: reasons, tech };
   }
-  return { kind: "error", title: `${action} failed`, lines: [], error: e };
+  return { kind: "error", title: "This did not work", lines: [], error: e };
 }
 
-async function run(name: string, label: string, fn: () => Promise<Notice>) {
+async function run(name: string, fn: () => Promise<Notice>) {
   busy.value = name;
   notice.value = null;
   try {
     notice.value = await fn();
   } catch (err) {
-    notice.value = explain(toApiError(err), label);
+    notice.value = explain(toApiError(err));
   } finally {
     busy.value = null;
     void detail.refresh();
@@ -76,53 +90,43 @@ async function run(name: string, label: string, fn: () => Promise<Notice>) {
   }
 }
 
-// ---- Propose ----
-const planner = ref<"local" | "unsafe-ai">("local");
-const propose = () =>
-  run("propose", "Propose", async () => {
+// ---- Find a rescue truck ----
+const propose = (planner: "local" | "unsafe-ai") =>
+  run(`propose-${planner}`, async () => {
     const r = await api.post<{ plans: Array<{ status: string }>; incidentStatus: string; escalationReason: string | null }>(
-      `/incidents/${props.incidentId}/propose?planner=${planner.value}`,
+      `/incidents/${props.incidentId}/propose?planner=${planner}`,
     );
     const ok = r.body.plans.filter((p) => p.status === "PROPOSED").length;
-    const rej = r.body.plans.length - ok;
-    return {
-      kind: rej > 0 || r.body.escalationReason ? "warn" : "ok",
-      title: `Planner "${planner.value}": ${ok} valid, ${rej} rejected plan(s)`,
-      lines: [
-        `Incident is now ${r.body.incidentStatus}.`,
-        ...(r.body.escalationReason ? [`Escalated: ${r.body.escalationReason}`] : []),
-      ],
-    };
+    const blocked = r.body.plans.length - ok;
+    if (planner === "unsafe-ai") {
+      return ok === 0
+        ? { kind: "ok", title: `The careless AI made ${plural(blocked, "bad plan")}. The safety check blocked all of them.`, lines: ["The reasons are below. Nothing was moved."] }
+        : { kind: "warn", title: `${plural(ok, "AI plan")} passed the safety check, ${blocked} blocked.`, lines: [] };
+    }
+    return ok > 0
+      ? { kind: "ok", title: "A safe truck was found", lines: ["Nothing has moved yet. Check the plan below and approve it."] }
+      : { kind: "warn", title: "No safe truck was found", lines: ["You can choose a truck yourself below, or try again later."] };
   });
 
 // ---- Approve (optimistic: sends the version this screen shows) ----
 const approve = (p: Plan) => {
   const expectedVersion = inc.value!.version;
-  return run(`approve-${p.id}`, "Approve", async () => {
-    const r = await api.post<{ incidentVersion: number }>(
+  return run(`approve-${p.id}`, async () => {
+    await api.post(
       `/incidents/${props.incidentId}/plans/${p.id}/approve`,
       { expectedVersion },
       { idempotencyKey: newKey("approve") },
     );
     return {
       kind: "ok",
-      title: `Plan #${p.id} approved`,
-      lines: [`Incident resolved (version ${expectedVersion} → ${r.body.incidentVersion}). Pallets moved.`],
+      title: "Approved. The cargo is rescued.",
+      lines: [`Its place is now on ${p.moves.map(moveLabel).join(" and ")}.`],
     };
   });
 };
 
 // ---- Manual override ----
 const ovZoneId = ref<number | null>(null);
-const ovPallets = ref<number | null>(null);
-// The validator only accepts moving ALL at-risk pallets, so prefill that number.
-watch(
-  () => inc.value?.pallets,
-  (n) => {
-    if (n !== undefined && ovPallets.value === null) ovPallets.value = n;
-  },
-  { immediate: true },
-);
 // Client-side hint only (the server validator decides): active truck, temperature fits,
 // enough free space for every at-risk pallet. Travel time vs deadline is checked on submit.
 const zoneFits = (z: Zone) =>
@@ -132,30 +136,33 @@ const zoneFits = (z: Zone) =>
   z.tempMin >= inc.value.reqTempMin &&
   z.tempMax <= inc.value.reqTempMax &&
   z.free >= inc.value.pallets;
-const fittingZones = computed(() => props.zones.filter(zoneFits).length);
+const fitting = computed(() => props.zones.filter(zoneFits));
+const showAll = ref(false);
+const choices = computed(() => (showAll.value ? props.zones.filter((z) => z.truckId !== inc.value?.truckId) : fitting.value));
+watch(showAll, () => (ovZoneId.value = null));
 const override = () => {
   const expectedVersion = inc.value!.version;
-  return run("override", "Override", async () => {
+  return run("override", async () => {
     await api.post(`/incidents/${props.incidentId}/override`, {
       expectedVersion,
       targetTruckZoneId: ovZoneId.value,
-      pallets: ovPallets.value ?? inc.value!.pallets,
+      pallets: inc.value!.pallets, // the safety check only accepts moving all of them
     });
-    return { kind: "ok", title: "Manual override approved", lines: ["The pallets were moved to the chosen zone."] };
+    return { kind: "ok", title: "Done. The cargo is rescued.", lines: ["Its place is now on the truck you chose."] };
   });
 };
 
-// ---- Dual-dispatcher demo ----
+// ---- Two managers at once ----
 const dual = ref<DualApproveResult | null>(null);
 const dualDemo = () =>
-  run("dual", "Dual-dispatcher demo", async () => {
+  run("dual", async () => {
     dual.value = null;
     dual.value = (await api.post<DualApproveResult>("/demo/dual-approve", { incidentId: props.incidentId })).body;
     const w = dual.value.winner;
     return {
       kind: "ok",
-      title: w ? `Dual approve: ${w.operator} won (plan #${w.planId})` : "Dual approve: nobody won",
-      lines: dual.value.attempts.map((a) => `${a.operator} → plan #${a.planId}: HTTP ${a.status} ${String(a.body.error ?? "")}`),
+      title: w ? `${w.operator} was first. Only that decision counts.` : "Nobody could approve.",
+      lines: [],
     };
   });
 </script>
@@ -168,187 +175,166 @@ const dualDemo = () =>
       :has-data="inc != null"
       :empty="false"
     >
-      <template v-if="inc">
-        <div class="flex flex-wrap items-start justify-between gap-2">
-          <div>
-            <h2 class="card-title">Incident #{{ inc.id }}</h2>
-            <p class="text-xs text-slate-500">
-              {{ inc.alertType }} on {{ inc.truckCode }} / {{ inc.zoneCode }} · {{ inc.partnerId }}/{{ inc.shipmentRef }} ·
-              {{ inc.pallets }} pallets · {{ inc.reqTempMin }}…{{ inc.reqTempMax }} °C
-            </p>
-            <p class="text-xs text-slate-500">
-              Version <span class="font-mono">{{ inc.version }}</span> · shipment {{ inc.shipmentStatus }}
-              <template v-if="!closed"> · {{ inc.minutesRemaining }} min until spoilage deadline</template>
-            </p>
+      <div v-if="inc" class="space-y-4">
+        <div class="space-y-1">
+          <div class="flex flex-wrap items-start justify-between gap-2">
+            <h2 class="card-title">{{ ALERT_WORDS[inc.alertType] ?? inc.alertType }}: truck {{ inc.truckCode }}</h2>
+            <StatusBadge :status="inc.status" />
           </div>
-          <StatusBadge :status="inc.status" />
+          <p class="text-sm text-slate-700">
+            {{ plural(inc.pallets, "pallet") }} of order {{ inc.shipmentRef }} must stay at
+            {{ tempRange(inc.reqTempMin, inc.reqTempMax) }}.
+            <template v-if="!closed">
+              Time left before the cargo spoils:
+              <span class="font-semibold" :class="inc.minutesRemaining < 60 ? 'text-red-700' : ''">{{ duration(inc.minutesRemaining) }}</span>.
+            </template>
+          </p>
+          <TechDetails
+            :items="{
+              incidentId: inc.id, status: inc.status, version: inc.version, shipmentStatus: inc.shipmentStatus,
+              partnerId: inc.partnerId, zone: inc.zoneCode, eventId: inc.eventId, escalationReason: inc.escalationReason,
+            }"
+          />
         </div>
-        <p v-if="inc.escalationReason" class="rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-900">
-          {{ inc.escalationReason }}
-        </p>
 
-        <p v-if="!hasOperator && !closed" class="rounded-md bg-slate-100 px-3 py-2 text-sm text-slate-700">
-          Enter your operator name in the top bar to approve or override (sent as X-Operator-Id).
-        </p>
-
-        <!-- Notice from the last action -->
+        <!-- What the last action did -->
         <div v-if="notice" role="status" aria-live="polite">
           <ErrorBox v-if="notice.kind === 'error' && notice.error" :error="notice.error" :title="notice.title" />
           <div
             v-else
-            class="rounded-md border p-3 text-sm"
+            class="space-y-1 rounded-md border p-3 text-sm"
             :class="notice.kind === 'ok' ? 'border-emerald-200 bg-emerald-50 text-emerald-900' : 'border-amber-300 bg-amber-50 text-amber-900'"
           >
             <p class="font-semibold">{{ notice.title }}</p>
             <p v-for="(l, i) in notice.lines" :key="i">{{ l }}</p>
+            <TechDetails v-if="notice.tech" :items="notice.tech" />
           </div>
         </div>
 
-        <!-- Actions -->
-        <div v-if="!closed" class="flex flex-wrap items-end gap-3 border-t border-slate-100 pt-3">
-          <div>
-            <label :for="`planner-${inc.id}`" class="label">Planner</label>
-            <select :id="`planner-${inc.id}`" v-model="planner" class="input">
-              <option value="local">local</option>
-              <option value="unsafe-ai">unsafe-ai</option>
-            </select>
+        <p v-if="inc.status === 'ESCALATED'" class="rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-900">
+          The planner found no truck that has the right temperature, has enough space and arrives in time. A person has to
+          solve this one.
+        </p>
+
+        <!-- Step 1 -->
+        <div v-if="!closed" class="space-y-2 border-t border-slate-100 pt-3">
+          <h3 class="text-sm font-semibold text-slate-800">Step 1: find a truck that can take the cargo</h3>
+          <div class="flex flex-wrap gap-2">
+            <button type="button" class="btn btn-primary" :disabled="busy !== null" @click="propose('local')">
+              {{ busy === "propose-local" ? "Searching…" : "Find a safe truck" }}
+            </button>
+            <button type="button" class="btn btn-secondary" :disabled="busy !== null" @click="propose('unsafe-ai')">
+              {{ busy === "propose-unsafe-ai" ? "Asking…" : "Test: ask a careless AI" }}
+            </button>
           </div>
-          <button type="button" class="btn btn-primary" :disabled="busy !== null" @click="propose">
-            {{ busy === "propose" ? "Proposing…" : "Propose plans" }}
-          </button>
-          <button
-            type="button"
-            class="btn btn-secondary"
-            :disabled="busy !== null || proposedCount < 2"
-            :aria-describedby="`dual-hint-${inc.id}`"
-            @click="dualDemo"
-          >
-            {{ busy === "dual" ? "Racing…" : "Dual-dispatcher demo" }}
-          </button>
-          <p :id="`dual-hint-${inc.id}`" class="w-full text-xs text-slate-500">
-            {{
-              proposedCount < 2
-                ? "Dual-dispatcher demo needs at least two PROPOSED plans."
-                : "Dual-dispatcher demo: ops-A and ops-B approve different plans at the same time."
-            }}
+          <p class="text-xs text-slate-500">
+            Every plan, from anyone, goes through the same safety check: temperature, free space, arrival time. The careless
+            AI gives bad advice on purpose, to show that it gets blocked.
           </p>
         </div>
 
-        <!-- Plans -->
-        <div>
-          <h3 class="mb-2 text-sm font-semibold text-slate-700">Plans</h3>
-          <p v-if="inc.plans.length === 0" class="text-sm text-slate-500">No plans yet. Run a planner.</p>
-          <ul v-else class="space-y-2">
+        <!-- Step 2 -->
+        <div class="space-y-2" :class="closed ? 'border-t border-slate-100 pt-3' : ''">
+          <h3 class="text-sm font-semibold text-slate-800">{{ closed ? "What was decided" : "Step 2: check the plan and approve it" }}</h3>
+          <p v-if="inc.plans.length === 0" class="text-sm text-slate-500">No plans yet. Do step 1 first.</p>
+          <p v-if="!hasOperator && !closed" class="rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-900">
+            Write your name at the top of the page first, so the history shows who decided.
+          </p>
+          <ul v-if="inc.plans.length" class="space-y-2">
             <li
               v-for="p in inc.plans"
               :key="p.id"
-              class="rounded-md border p-3"
+              class="space-y-1 rounded-md border p-3"
               :class="p.status === 'REJECTED' ? 'border-red-200 bg-red-50/50' : p.status === 'APPROVED' ? 'border-emerald-200 bg-emerald-50/50' : 'border-slate-200'"
             >
               <div class="flex flex-wrap items-center justify-between gap-2">
-                <span class="text-sm font-medium text-slate-800">
-                  Plan #{{ p.id }} · {{ p.source === "MANUAL" ? "manual" : p.validation.planner ?? "planner" }}
-                </span>
+                <span class="text-sm font-medium text-slate-800">Plan {{ planNo(p) }}, {{ planSource(p) }}</span>
                 <StatusBadge :status="p.status" />
               </div>
-              <ul class="mt-1 text-sm text-slate-700">
-                <li v-for="(m, i) in p.moves" :key="i">→ {{ moveLabel(m) }}: {{ m.pallets }} pallets</li>
+              <p v-for="(m, i) in p.moves" :key="i" class="text-sm text-slate-700">
+                Move {{ plural(m.pallets, "pallet") }} to {{ moveLabel(m) }}.
+              </p>
+              <ul v-if="p.validation.reasons?.length" class="list-disc pl-5 text-sm text-red-800">
+                <li v-for="r in p.validation.reasons" :key="r">{{ reasonWords(r) }}</li>
               </ul>
-              <div v-if="p.validation.reasons?.length" class="mt-2 flex flex-wrap gap-1">
-                <span
-                  v-for="r in p.validation.reasons"
-                  :key="r"
-                  class="rounded bg-red-100 px-1.5 py-0.5 font-mono text-xs font-semibold text-red-800"
-                  >{{ r }}</span
-                >
-              </div>
-              <ul v-if="p.validation.details?.length" class="mt-1 list-disc pl-5 text-xs text-red-800">
-                <li v-for="(d, i) in p.validation.details" :key="i">{{ d.message }}</li>
-              </ul>
-              <p v-if="p.decidedBy" class="mt-1 text-xs text-slate-500">Decided by {{ p.decidedBy }}</p>
+              <p v-if="p.status === 'APPROVED'" class="text-xs text-slate-600">Approved by {{ actorWords(p.decidedBy ?? "") }}.</p>
+              <p v-else-if="p.status === 'SUPERSEDED'" class="text-xs text-slate-600">{{ supersededBy }}</p>
               <button
                 v-if="p.status === 'PROPOSED' && inc.status === 'PLAN_PROPOSED'"
                 type="button"
-                class="btn btn-primary mt-2"
+                class="btn btn-primary mt-1"
                 :disabled="busy !== null || !hasOperator"
                 @click="approve(p)"
               >
-                {{ busy === `approve-${p.id}` ? "Approving…" : `Approve (v${inc.version})` }}
+                {{ busy === `approve-${p.id}` ? "Approving…" : "Approve and move the cargo" }}
               </button>
-            </li>
-          </ul>
-        </div>
-
-        <!-- Manual override -->
-        <form v-if="!closed" class="space-y-2 border-t border-slate-100 pt-3" @submit.prevent="override">
-          <h3 class="text-sm font-semibold text-slate-700">Manual override</h3>
-          <p :id="`ov-hint-${inc.id}`" class="text-xs text-slate-600">
-            Rule: all {{ inc.pallets }} at-risk pallets must move into <span class="font-medium">one</span> zone of an
-            ACTIVE truck whose range fits {{ inc.reqTempMin }}…{{ inc.reqTempMax }} °C, before the deadline. Zones marked
-            "✓ fits" pass the temperature, status and space checks; the travel time is checked when you submit.
-          </p>
-          <p v-if="fittingZones === 0" class="rounded-md bg-amber-50 p-2 text-xs text-amber-900">
-            No single zone can take all {{ inc.pallets }} pallets right now, so an override will be rejected. Splitting
-            one incident across several trucks is not supported in this prototype.
-          </p>
-          <div class="flex flex-wrap items-end gap-3">
-            <div class="w-full sm:w-64">
-              <label :for="`ov-zone-${inc.id}`" class="label">Target zone</label>
-              <select
-                :id="`ov-zone-${inc.id}`"
-                v-model.number="ovZoneId"
-                class="input"
-                required
-                :aria-describedby="`ov-hint-${inc.id}`"
-              >
-                <option :value="null" disabled>Pick a zone</option>
-                <option v-for="z in zones" :key="z.zoneId" :value="z.zoneId" :disabled="z.truckId === inc.truckId">
-                  {{ z.truckCode }} / {{ z.zoneCode }} · {{ z.kind }} {{ z.tempMin }}…{{ z.tempMax }} °C · {{ z.free }} free{{ zoneFits(z) ? " · ✓ fits" : "" }}
-                </option>
-              </select>
-            </div>
-            <div class="w-28">
-              <label :for="`ov-pallets-${inc.id}`" class="label">Pallets</label>
-              <input
-                :id="`ov-pallets-${inc.id}`"
-                v-model.number="ovPallets"
-                type="number"
-                min="1"
-                class="input"
-                :placeholder="String(inc.pallets)"
-                :aria-describedby="`ov-hint-${inc.id}`"
+              <TechDetails
+                :items="{
+                  planId: p.id, status: p.status, reasons: p.validation.reasons?.join(', '),
+                  checks: p.validation.details?.map((d) => d.message).join('; '), planner: p.validation.planner,
+                  rationale: p.validation.rationale, decidedBy: p.decidedBy,
+                }"
               />
-            </div>
-            <button type="submit" class="btn btn-secondary" :disabled="busy !== null || !hasOperator || ovZoneId === null">
-              {{ busy === "override" ? "Overriding…" : `Override (v${inc.version})` }}
+            </li>
+          </ul>
+          <div v-if="!closed && proposedCount >= 2" class="rounded-md bg-slate-50 p-3">
+            <button type="button" class="btn btn-secondary" :disabled="busy !== null" @click="dualDemo">
+              {{ busy === "dual" ? "Running…" : "Test: two managers approve at once" }}
             </button>
+            <p class="mt-1 text-xs text-slate-500">
+              Two pretend managers, ops-A and ops-B, approve different plans in the same second.
+            </p>
           </div>
-        </form>
-
-        <!-- Dual demo result -->
-        <div v-if="dual" class="space-y-2 border-t border-slate-100 pt-3">
-          <h3 class="text-sm font-semibold text-slate-700">Dual-dispatcher result (both sent version {{ dual.expectedVersion }})</h3>
-          <ul class="grid gap-2 sm:grid-cols-2">
-            <li
-              v-for="a in dual.attempts"
-              :key="a.operator"
-              class="rounded-md border p-2 text-sm"
-              :class="a.status === 200 ? 'border-emerald-200 bg-emerald-50' : 'border-amber-300 bg-amber-50'"
-            >
-              <p class="font-medium">{{ a.operator }} → plan #{{ a.planId }}</p>
-              <p>HTTP {{ a.status }} {{ a.status === 200 ? "— winner" : String(a.body.error ?? "") }}</p>
-            </li>
-          </ul>
-          <p class="text-xs font-semibold text-slate-600">Audit rows written</p>
-          <ul class="space-y-1 text-xs">
-            <li v-for="r in dual.auditRows" :key="r.id" class="flex flex-wrap items-center gap-2">
-              <StatusBadge :status="r.outcome" />
-              <span class="font-mono">{{ r.operator }}</span>
-              <span>{{ r.action }}</span>
-            </li>
-          </ul>
         </div>
-      </template>
+
+        <!-- Result of the two-managers test -->
+        <ul v-if="dual" class="grid gap-2 sm:grid-cols-2">
+          <li
+            v-for="a in dual.attempts"
+            :key="a.operator"
+            class="rounded-md border p-2 text-sm"
+            :class="a.status === 200 ? 'border-emerald-200 bg-emerald-50' : 'border-amber-300 bg-amber-50'"
+          >
+            <p class="font-medium">{{ a.operator }} chose plan {{ planNoById(a.planId) }}</p>
+            <p>{{ a.status === 200 ? "✔ Approved" : a.status === 409 ? "Told that it was already decided" : "Did not work" }}</p>
+            <TechDetails :items="{ status: a.status, code: a.body.error, expectedVersion: dual.expectedVersion }" />
+          </li>
+        </ul>
+
+        <!-- Manual choice -->
+        <details v-if="!closed" class="border-t border-slate-100 pt-3">
+          <summary class="cursor-pointer rounded text-sm font-semibold text-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500">
+            Or choose a truck yourself
+          </summary>
+          <form class="mt-2 space-y-2" @submit.prevent="override">
+            <p :id="`ov-hint-${inc.id}`" class="text-xs text-slate-600">
+              All {{ inc.pallets }} pallets go to one truck. The safety check runs when you press the button; it also checks
+              if the truck can get there in time.
+            </p>
+            <p v-if="fitting.length === 0" class="rounded-md bg-amber-50 p-2 text-xs text-amber-900">
+              No working truck has the right temperature and room for all {{ inc.pallets }} pallets right now.
+            </p>
+            <label class="flex items-center gap-2 text-xs text-slate-700">
+              <input v-model="showAll" type="checkbox" class="h-4 w-4 rounded border-slate-300 focus-visible:ring-2 focus-visible:ring-sky-500" />
+              Also show trucks that do not fit (to test the safety check)
+            </label>
+            <div class="flex flex-wrap items-end gap-3">
+              <div class="w-full sm:w-80">
+                <label :for="`ov-zone-${inc.id}`" class="label">Truck</label>
+                <select :id="`ov-zone-${inc.id}`" v-model.number="ovZoneId" class="input" required :aria-describedby="`ov-hint-${inc.id}`">
+                  <option :value="null" disabled>Choose a truck</option>
+                  <option v-for="z in choices" :key="z.zoneId" :value="z.zoneId">
+                    {{ z.truckCode }}, {{ kindWords(z.kind).toLowerCase() }}, {{ z.free }} free{{ zoneFits(z) ? "" : " (does not fit)" }}
+                  </option>
+                </select>
+              </div>
+              <button type="submit" class="btn btn-secondary" :disabled="busy !== null || !hasOperator || ovZoneId === null">
+                {{ busy === "override" ? "Checking…" : "Move the cargo to this truck" }}
+              </button>
+            </div>
+          </form>
+        </details>
+      </div>
     </AsyncState>
   </div>
 </template>
