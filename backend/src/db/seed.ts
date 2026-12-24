@@ -31,7 +31,7 @@ const CHILLED = { kind: "CHILLED" as const, tempMin: 2, tempMax: 8 };
 type ZoneSeed = (typeof FROZEN | typeof CHILLED) & { code: string; capacity: number };
 type TruckSeed = {
   code: string;
-  status: "ACTIVE" | "DISABLED" | "MAINTENANCE" | "DEGRADED";
+  status: "ACTIVE" | "DISABLED" | "MAINTENANCE" | "DEGRADED" | "STANDBY";
   origin: string;
   destination: string;
   atOrigin: boolean; // false = already in transit (current_hub_id null)
@@ -118,6 +118,13 @@ const TRUCKS: TruckSeed[] = [
     etaInterval: "8 hours",
     zones: [{ ...FROZEN, code: "Z1", capacity: 12 }],
   },
+  // ---- One empty standby truck per hub: the last resort when no normal truck can rescue ----
+  // The destination is only a placeholder; approving a rescue replaces it.
+  ...[["DHK", "CTG"], ["CTG", "DHK"], ["SYL", "DHK"], ["KHL", "DHK"]].map(([hub, dest]): TruckSeed => ({
+    code: `T-STANDBY-${hub}`, status: "STANDBY", origin: hub!, destination: dest!, atOrigin: true,
+    etaInterval: "8 hours",
+    zones: [{ ...FROZEN, code: "Z1", capacity: 10 }, { ...CHILLED, code: "Z2", capacity: 10 }],
+  })),
 ];
 
 // Pre-booked shipments (seeded straight into a zone, the zone's reserved_pallets is raised

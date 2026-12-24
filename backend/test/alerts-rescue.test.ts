@@ -219,6 +219,12 @@ describe("rescue planning", () => {
     // Fill T-B-RESCUE, the only chilled truck close enough: every other one needs 4 h or
     // more to reach Sylhet and the cargo has 3 h left.
     await book({ originHubId: hub.SYL, destinationHubId: hub.CTG, pallets: 10 });
+    // It breaks too, and its cargo takes the whole standby truck at Sylhet.
+    const first = (await coolingFailure((await truck("T-B-RESCUE")).id)).body.createdIncidentIds[0];
+    const standby = (await truck("T-STANDBY-SYL")).zones.find((z) => z.kind === "CHILLED")!;
+    const o = await api("POST", `/incidents/${first}/override`,
+      { expectedVersion: 1, targetTruckZoneId: standby.zoneId, pallets: 10 }, { "x-operator-id": "tester" });
+    expect(o.status, JSON.stringify(o.body)).toBe(200);
     const incidentId = await scenarioBIncident();
 
     const r = await api("POST", `/incidents/${incidentId}/propose?planner=local`);

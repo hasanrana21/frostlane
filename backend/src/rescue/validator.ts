@@ -1,5 +1,6 @@
 import {
   TRANSFER_MINUTES,
+  canRescue,
   tempFits,
   travelMinutes,
   type PlanProposal,
@@ -15,7 +16,7 @@ import {
  *
  * Checks every move:
  *   UNKNOWN_ZONE           zone missing, or not on the named truck
- *   TRUCK_INACTIVE         rescue truck not ACTIVE (or it is the distressed truck itself)
+ *   TRUCK_INACTIVE         rescue truck not ACTIVE or STANDBY (or it is the distressed truck itself)
  *   TEMP_MISMATCH          zone.temp_min >= req_min AND zone.temp_max <= req_max fails
  *   INSUFFICIENT_CAPACITY  pallets put into a zone (summed over moves) > its free pallets
  *   DEADLINE_MISSED        travel(rescue hub -> distressed hub) + 15 min > minutes remaining
@@ -38,7 +39,7 @@ export function validatePlan(plan: PlanProposal, ctx: RescueContext): Validation
       return;
     }
 
-    if (truck.status !== "ACTIVE" || truck.truckId === distressed.truckId) {
+    if (!canRescue(truck.status) || truck.truckId === distressed.truckId) {
       add("TRUCK_INACTIVE", `truck ${truck.truckCode} is ${truck.status}`, i);
     }
 

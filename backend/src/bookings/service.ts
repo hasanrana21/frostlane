@@ -4,6 +4,7 @@ import { allocations, shipments } from "../db/schema.js";
 import { runTx, pgError, PG } from "../db/tx.js";
 import { AppError } from "../http/errors.js";
 import { auditSuccess } from "../audit.js";
+import { departFullTrucks } from "../trucks/service.js";
 import { planAllocation } from "./allocate.js";
 import type { BookingRequest } from "./schema.js";
 
@@ -20,6 +21,7 @@ export type BookingResponse = {
     zoneCode: string;
     pallets: number;
   }>;
+  departedTrucks: string[]; // trucks this booking filled up: they left right away
 };
 
 export type BookingResult =
@@ -86,7 +88,7 @@ export function createBooking(req: BookingRequest, key: string, hash: string): P
         FROM trucks
         WHERE id IN (${sql.join(truckIds.map((i) => sql`${i}`), sql`, `)})
         ORDER BY id
-        FOR SHARE`);
+        FOR NO KEY UPDATE`); // not FOR SHARE: step 5 may change the truck (it leaves when full)
       for (const t of trucks.rows) if (t.status === "ACTIVE" && t.at_origin && t.in_time) okTrucks.add(t.id);
     }
     const usable = candidates.filter((z) => okTrucks.has(z.truck_id));
@@ -108,6 +110,9 @@ export function createBooking(req: BookingRequest, key: string, hash: string): P
         SET reserved_pallets = reserved_pallets + ${a.pallets}, updated_at = now()
         WHERE id = ${a.zoneId}`);
     }
+
+    const zoneTruck = new Map(usable.map((z) => [z.id, z.truck_id]));
+    const departed = await departFullTrucks(tx, [...new Set(plan.map((a) => zoneTruck.get(a.zoneId)!))]);
 
     // 6. Shipment (UNIQUE partner_id + shipment_ref) and its allocations.
     let shipmentId: number;
@@ -154,6 +159,7 @@ export function createBooking(req: BookingRequest, key: string, hash: string): P
           pallets: a.pallets,
         };
       }),
+      departedTrucks: departed.map((t) => t.code),
     };
 
     // 7. Audit (same transaction) and the stored response for replays.

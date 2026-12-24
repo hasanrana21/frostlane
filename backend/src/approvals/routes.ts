@@ -3,34 +3,16 @@ import { sql } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { AppError, parseInput } from "../http/errors.js";
 import { auditFailure } from "../audit.js";
+import { operatorOf, rawOperator } from "../http/operator.js";
 import {
   ApproveBody,
   ApproveParams,
   AuditQuery,
   IdempotencyKeyHeader,
   IncidentParams,
-  OperatorHeader,
   OverrideBody,
 } from "./schema.js";
 import { approvePlan, overridePlan } from "./service.js";
-
-/**
- * HTTP headers can only carry Latin characters, so the console sends the name URL-encoded
- * ("রানা" -> "%E0%A6%B0..."). A plain name sent by any other client is used as it is.
- */
-function rawOperator(req: FastifyRequest): string | undefined {
-  const h = req.headers["x-operator-id"];
-  if (typeof h !== "string") return undefined;
-  try {
-    return decodeURIComponent(h);
-  } catch {
-    return h; // not URL-encoded, e.g. "50%"
-  }
-}
-
-function operatorOf(req: FastifyRequest): string {
-  return parseInput(OperatorHeader, rawOperator(req), "X-Operator-Id header");
-}
 
 /** Outcome of a failed attempt, for the audit row written in a SEPARATE transaction. */
 function failureOutcome(err: unknown): "REJECTED_CONFLICT" | "PLAN_STALE" | "CONFLICT" | "FAILED" {
@@ -123,6 +105,7 @@ export async function approvalRoutes(app: FastifyInstance): Promise<void> {
       all: sql`TRUE`,
       bookings: sql`action LIKE 'booking.%'`,
       alerts: sql`action LIKE 'alert.%'`,
+      trucks: sql`action LIKE 'truck.%'`,
       rescues: sql`(action LIKE 'rescue_plan.%' OR action LIKE 'incident.%')`,
     }[group ?? "all"];
     const rows = await db.execute(sql`

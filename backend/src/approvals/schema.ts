@@ -25,7 +25,7 @@ export type OverrideBody = z.infer<typeof OverrideBody>;
 // the newest 200 rows.
 export const AuditQuery = z.object({
   incidentId: dbIdParam.optional(),
-  group: z.enum(["bookings", "alerts", "rescues"]).optional(),
+  group: z.enum(["bookings", "alerts", "rescues", "trucks"]).optional(),
 });
 
 // Hash of what the approve request means; the operator is NOT part of it (attribution only).

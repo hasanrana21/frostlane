@@ -1,0 +1,166 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import { CHILLED, api, hubIds, incidentsForTruck, invariants, reset, truck } from "./helpers.js";
+
+let hub: Record<string, number>;
+const OP = { "x-operator-id": "tester" };
+
+beforeEach(async () => {
+  await reset();
+  hub ??= await hubIds();
+});
+
+const book = (over: Record<string, unknown> = {}) =>
+  api("POST", "/bookings", {
+    partnerId: "acme",
+    shipmentRef: `ref-${Math.random().toString(36).slice(2)}`,
+    pallets: 1,
+    ...CHILLED,
+    spoilageWindowMinutes: 600,
+    originHubId: hub.DHK,
+    destinationHubId: hub.CTG,
+    ...over,
+  });
+const onTheRoad = async (code: string) => (await truck(code)).zones[0]!.currentHubId === null;
+const depart = (id: number) => api("POST", `/trucks/${id}/depart`, {}, OP);
+
+/** Cooling failure on a truck, returns its first incident id. */
+async function breakTruck(code: string): Promise<number> {
+  const t = await truck(code);
+  const r = await api("POST", "/alerts", { eventId: `brk-${Math.random()}`, truckId: t.id, type: "COOLING_FAILURE" });
+  return r.body.createdIncidentIds[0];
+}
+const incident = async (id: number) => (await api("GET", `/incidents/${id}`)).body;
+const propose = async (id: number) => (await api("POST", `/incidents/${id}/propose?planner=local`)).body;
+async function approveFirst(id: number) {
+  const inc = await incident(id);
+  const plan = inc.plans.find((p: any) => p.status === "PROPOSED");
+  return api("POST", `/incidents/${id}/plans/${plan.id}/approve`, { expectedVersion: inc.version }, OP);
+}
+
+describe("a truck leaves its hub", () => {
+  it("when the last free pallet is booked, not before, and then takes no bookings", async () => {
+    const first = await book({ destinationHubId: hub.KHL, pallets: 9 });
+    expect(first.body.departedTrucks).toEqual([]);
+    expect(await onTheRoad("T-SURGE")).toBe(false);
+
+    const last = await book({ destinationHubId: hub.KHL, pallets: 1 });
+    expect(last.body.departedTrucks).toEqual(["T-SURGE"]);
+    expect(await onTheRoad("T-SURGE")).toBe(true);
+  });
+
+  it("only when ALL its zones are full, also when both are filled at the same moment", async () => {
+    const FROZEN = { reqTempMin: -25, reqTempMax: -18 };
+    // 28 chilled fills T-102 and the chilled zone of T-101; T-101 still has frozen space.
+    expect((await book({ pallets: 28 })).body.departedTrucks).toEqual(["T-102"]);
+    expect(await onTheRoad("T-101")).toBe(false);
+
+    for (let round = 0; round < 10; round++) {
+      await reset();
+      await book({ pallets: 16 }); // T-102 full, so only T-101 is left on the route
+      const [a, b] = await Promise.all([book({ pallets: 12 }), book({ pallets: 12, ...FROZEN })]);
+      expect([a.status, b.status]).toEqual([201, 201]);
+      expect([...a.body.departedTrucks, ...b.body.departedTrucks]).toEqual(["T-101"]);
+      expect(await onTheRoad("T-101")).toBe(true);
+    }
+    expect((await invariants()).ok).toBe(true);
+  });
+
+  it("when an operator sends it: once, with cargo only, and it is audited", async () => {
+    const t = await truck("T-SURGE");
+    expect((await depart(t.id)).body.error).toBe("TRUCK_EMPTY");
+    await book({ destinationHubId: hub.KHL, pallets: 3 });
+
+    const both = await Promise.all([depart(t.id), depart(t.id)]);
+    expect(both.map((r) => r.status).sort()).toEqual([200, 409]);
+    expect(both.find((r) => r.status === 409)!.body.error).toBe("TRUCK_NOT_READY");
+    expect(await onTheRoad("T-SURGE")).toBe(true);
+    // 7 pallets are free, but the truck is gone.
+    expect((await book({ destinationHubId: hub.KHL })).body.error).toBe("INSUFFICIENT_CAPACITY");
+
+    const rows = (await api("GET", "/audit?group=trucks")).body.entries.slice(0, 3);
+    expect(rows.map((r: any) => r.outcome).sort()).toEqual(["FAILED", "FAILED", "SUCCESS"]);
+    expect((await depart(999999)).status).toBe(404);
+    expect((await api("POST", `/trucks/${t.id}/depart`, {})).status).toBe(400); // no operator
+  });
+
+  it("race: bookings against a departure -> every accepted pallet is on board", async () => {
+    for (let round = 0; round < 10; round++) {
+      await reset();
+      const t = await truck("T-SURGE");
+      await book({ destinationHubId: hub.KHL });
+      const rs = await Promise.all([
+        ...Array.from({ length: 5 }, () => book({ destinationHubId: hub.KHL })),
+        depart(t.id),
+      ]);
+      expect(rs[5]!.status).toBe(200);
+      const accepted = rs.slice(0, 5).filter((r) => r.status === 201).length;
+      expect((await truck("T-SURGE")).zones[0]!.reserved).toBe(1 + accepted);
+      expect(await onTheRoad("T-SURGE")).toBe(true);
+    }
+  });
+
+  it("when it is sent on a rescue", async () => {
+    const id = await breakTruck("T-B-SICK");
+    await propose(id);
+    expect(await onTheRoad("T-B-RESCUE")).toBe(false); // a proposal moves nothing
+    expect((await approveFirst(id)).status).toBe(200);
+    expect(await onTheRoad("T-B-RESCUE")).toBe(true);
+  });
+});
+
+describe("rescue when no single normal truck fits", () => {
+  it("shares the cargo between several trucks", async () => {
+    const r = await book({ originHubId: hub.SYL, destinationHubId: hub.CTG, pallets: 10 });
+    expect(r.status).toBe(201);
+    // T-B-RESCUE breaks with 10 pallets; use up T-101 so that no single truck has 10 free.
+    await book({ pallets: 20 }); // T-102 full, T-101 has 8 left
+    await book({ destinationHubId: hub.KHL, pallets: 5 }); // T-SURGE has 5 left
+    const ctg = await truck("T-103");
+    await api("POST", "/alerts", { eventId: "ctg-out", truckId: ctg.id, type: "COOLING_FAILURE" });
+    const id = await breakTruck("T-B-RESCUE");
+
+    const p = await propose(id);
+    expect(p.incidentStatus).toBe("PLAN_PROPOSED");
+    const moves = p.plans[0].moves;
+    expect(moves.length).toBeGreaterThan(1);
+    expect(moves.reduce((s: number, m: any) => s + m.pallets, 0)).toBe(10);
+    expect((await approveFirst(id)).status).toBe(200);
+    expect((await invariants()).ok).toBe(true);
+  });
+
+  it("uses the standby truck last; approving makes it a normal truck on the road", async () => {
+    await book({ originHubId: hub.SYL, destinationHubId: hub.CTG, pallets: 10 }); // T-B-RESCUE full
+    const standby = await truck("T-STANDBY-SYL");
+    const id = await breakTruck("T-B-SICK");
+    expect((await propose(id)).plans[0].moves).toEqual([
+      { toTruckId: standby.id, toZoneId: standby.zones.find((z) => z.kind === "CHILLED")!.zoneId, pallets: 4 },
+    ]);
+    expect((await approveFirst(id)).status).toBe(200);
+    const after = await truck("T-STANDBY-SYL");
+    expect(after.status).toBe("ACTIVE");
+    expect(after.zones[0]!.currentHubId).toBeNull();
+    expect(after.zones[0]!.destinationCode).toBe("DHK");
+    expect((await invariants()).ok).toBe(true);
+  });
+
+  it("standby trucks take no bookings", async () => {
+    // KHL -> DHK: only T-STANDBY-KHL and trucks that are out of service.
+    const r = await book({ originHubId: hub.KHL, destinationHubId: hub.DHK });
+    expect(r.body.error).toBe("INSUFFICIENT_CAPACITY");
+  });
+
+  it("two emergencies want the last standby space -> one gets it, the other plan is stale", async () => {
+    await book({ originHubId: hub.SYL, destinationHubId: hub.CTG, pallets: 10 }); // leaves full
+    const big = await breakTruck("T-B-RESCUE"); // 10 pallets
+    const small = await breakTruck("T-B-SICK"); // 4 pallets
+    await propose(small);
+    const zone = (await truck("T-STANDBY-SYL")).zones.find((z) => z.kind === "CHILLED")!.zoneId;
+    const inc = await incident(big);
+    const o = await api("POST", `/incidents/${big}/override`, { expectedVersion: inc.version, targetTruckZoneId: zone, pallets: 10 }, OP);
+    expect(o.status).toBe(200);
+    const late = await approveFirst(small);
+    expect(late.status).toBe(409);
+    expect(late.body.error).toBe("PLAN_STALE");
+    expect((await incidentsForTruck((await truck("T-B-SICK")).id))[0].shipmentStatus).toBe("AT_RISK");
+  });
+});

@@ -4,9 +4,10 @@ import { runTx, pgError, PG } from "../db/tx.js";
 import { AppError } from "../http/errors.js";
 import { auditInTx, auditSuccess } from "../audit.js";
 import { loadRescueContext } from "../rescue/context.js";
-import { PlanProposal, type ValidationResult } from "../rescue/types.js";
+import { PlanProposal, TRANSFER_MINUTES, type ValidationResult } from "../rescue/types.js";
 import { validatePlan } from "../rescue/validator.js";
 import { APPROVE_FROM, OVERRIDE_FROM, type IncidentStatus } from "../incidents/state.js";
+import { auditDepart, idList } from "../trucks/service.js";
 import { approveHash, type OverrideBody } from "./schema.js";
 
 type Move = PlanProposal["moves"][number];
@@ -71,8 +72,9 @@ function stale(incidentId: number, planId: number | null, v: ValidationResult): 
 
 /**
  * 1. Unlocked read: which zones are involved (the at-risk allocation's zone + plan targets).
- * 2. Lock those zones (ascending id), then their trucks (ascending id, FOR SHARE: a status
- *    change such as an alert making a rescue truck DEGRADED must wait for us),
+ * 2. Lock those zones (ascending id), then their trucks (ascending id, FOR NO KEY UPDATE:
+ *    a status change such as an alert making a rescue truck DEGRADED must wait for us, and
+ *    commitPlan sends the rescue trucks off),
  *    then the incident, then all plans of the incident.
  */
 async function lockForRescue(
@@ -101,7 +103,7 @@ async function lockForRescue(
       SELECT id FROM trucks
       WHERE id IN (${sql.join(truckIds.map((t) => sql`${t}`), sql`, `)})
       ORDER BY id
-      FOR SHARE`);
+      FOR NO KEY UPDATE`);
   }
 
   const incident = (
@@ -218,6 +220,8 @@ async function commitPlan(
     newAllocations.push({ allocationId: a.rows[0]!.id, truckId: m.toTruckId, zoneId: m.toZoneId, pallets: m.pallets });
   }
 
+  await sendRescueTrucks(tx, operator, released.truck_zone_id, [...new Set(parsed.moves.map((m) => m.toTruckId))]);
+
   // 5. Plan state machine: this one PROPOSED -> APPROVED, the others PROPOSED -> SUPERSEDED.
   //    The partial UNIQUE index rescue_plans_one_approved_per_incident backs this up.
   const approved = await tx.execute(sql`
@@ -280,6 +284,29 @@ async function commitPlan(
     },
   });
   return body;
+}
+
+/**
+ * The rescue trucks leave at once. A STANDBY truck becomes a normal ACTIVE one and takes over
+ * the broken truck's destination, with an ETA of: drive there + transfer + drive on.
+ */
+async function sendRescueTrucks(tx: Tx, operator: string, fromZoneId: number, truckIds: number[]): Promise<void> {
+  await tx.execute(sql`
+    UPDATE trucks r
+    SET status = 'ACTIVE', updated_at = now(),
+        destination_hub_id = CASE WHEN sick.destination_hub_id <> r.origin_hub_id
+                                  THEN sick.destination_hub_id ELSE r.destination_hub_id END,
+        eta_at = now() + make_interval(mins => ${TRANSFER_MINUTES}
+          + COALESCE((SELECT minutes FROM travel_times WHERE from_hub_id = r.origin_hub_id AND to_hub_id = sick.hub_id), 0)
+          + COALESCE((SELECT minutes FROM travel_times WHERE from_hub_id = sick.hub_id AND to_hub_id = sick.destination_hub_id), 0))
+    FROM (SELECT COALESCE(t.current_hub_id, t.origin_hub_id) AS hub_id, t.destination_hub_id
+          FROM truck_zones z JOIN trucks t ON t.id = z.truck_id WHERE z.id = ${fromZoneId}) sick
+    WHERE r.id IN (${idList(truckIds)}) AND r.status = 'STANDBY'`);
+  const gone = await tx.execute<{ id: number; code: string }>(sql`
+    UPDATE trucks SET current_hub_id = NULL, updated_at = now()
+    WHERE id IN (${idList(truckIds)}) AND status = 'ACTIVE' AND current_hub_id IS NOT NULL
+    RETURNING id, code`);
+  await auditDepart(tx, actorOf(operator), "RESCUE", gone.rows);
 }
 
 /** Map a unique-index hit (second APPROVED plan) to a normal conflict. Defense in depth. */
