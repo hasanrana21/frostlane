@@ -167,6 +167,8 @@ Each simulator fires its requests with Fastify `app.inject()`, so they go throug
 
 Vue 3 single page at http://localhost:8080 (pages: Start here, Trucks, Book, Emergencies, Stress tests, History), written for people without a technical background. All wording for backend codes lives in `frontend/src/utils/words.ts`; the raw codes, ids and versions are under "Technical details". It calls the API through the relative path `/api` (nginx proxies it in Docker, Vite proxies it in `npm run dev`). Lists poll every 2 s and pause while the browser tab is hidden. The name of the person deciding (default "Dispatcher 1") is stored in `localStorage` and sent as `X-Operator-Id`. Hubs have no endpoint of their own; the booking form builds its hub list from `/admin/zones`. It reuses the same `Idempotency-Key` while the form is unchanged, so pressing Book twice is safe.
 
+The console is in English and Bangla. The switch at the top is remembered in `localStorage`; the first visit follows the browser's language. Both texts sit side by side in the code, `tr("Book", "বুক করুন")`, so there is no i18n dependency and the compiler rejects a text that has only one language. Order numbers, customer names and "Technical details" are not translated.
+
 ### Assumptions
 
 - No auth: `partnerId` is taken from the request body; `X-Operator-Id` is trusted as given.
