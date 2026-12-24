@@ -1,11 +1,15 @@
 <script setup lang="ts">
 import { tr } from "../composables/useLang";
-import { computed } from "vue";
-import { useApi } from "../composables/useApi";
+import { computed, ref } from "vue";
+import { toApiError, useApi, type ApiError } from "../composables/useApi";
+import { useOperator } from "../composables/useOperator";
 import { usePolling } from "../composables/usePolling";
 import type { TruckAllocation, Zone } from "../types";
-import { cityWords, kindWords, palletWords, plural, tempRange } from "../utils/words";
+import { STATE_COLORS, stateWords, truckState } from "../utils/truck";
+import { cityWords, duration, kindWords, palletWords, plural, tempRange } from "../utils/words";
 import AsyncState from "./AsyncState.vue";
+import ErrorBox from "./ErrorBox.vue";
+import SpaceSearch from "./SpaceSearch.vue";
 import StatusBadge from "./StatusBadge.vue";
 
 const api = useApi();
@@ -25,28 +29,52 @@ const loadsByTruck = computed(() => {
 });
 
 const trucks = computed(() => {
-  const byTruck = new Map<number, { id: number; code: string; status: string; route: string; inTransit: boolean; zones: Zone[] }>();
+  const byTruck = new Map<number, { id: number; code: string; route: string; minutesToArrival: number; hub: string; zones: Zone[] }>();
   for (const z of zones.data.value ?? []) {
     let t = byTruck.get(z.truckId);
     if (!t) {
       t = {
         id: z.truckId,
         code: z.truckCode,
-        status: z.truckStatus,
         route: `${cityWords(z.originName)} → ${cityWords(z.destinationName)}`,
-        inTransit: z.currentHubId === null,
+        minutesToArrival: z.minutesToArrival,
+        hub: cityWords(z.originName),
         zones: [],
       };
       byTruck.set(z.truckId, t);
     }
     t.zones.push(z);
   }
-  return [...byTruck.values()].map((t) => ({
-    ...t,
-    full: t.zones.every((z) => z.free <= 0),
-    load: loadsByTruck.value.get(t.id) ?? [],
-  }));
+  return [...byTruck.values()].map((t) => {
+    const load = loadsByTruck.value.get(t.id) ?? [];
+    return { ...t, load, state: truckState(t.zones, load) };
+  });
 });
+
+// ---- Send a truck that is not full (a full one leaves by itself) ----
+const { operator } = useOperator();
+const sending = ref<number | null>(null);
+const sendError = ref<{ truckId: number; err: ApiError } | null>(null);
+async function send(t: { id: number; code: string }) {
+  const free = zones.data.value?.filter((z) => z.truckId === t.id).reduce((n, z) => n + z.free, 0) ?? 0;
+  const ok = window.confirm(
+    tr(
+      `Send ${t.code} now? It still has room for ${palletWords(free)}. After it leaves, nothing more can be booked on it.`,
+      `${t.code} এখনই পাঠাবেন? এতে এখনো ${palletWords(free)}ের জায়গা খালি। রওনা হলে আর কিছু বুক করা যাবে না।`,
+    ),
+  );
+  if (!ok) return;
+  sending.value = t.id;
+  sendError.value = null;
+  try {
+    await api.post(`/trucks/${t.id}/depart`);
+  } catch (err) {
+    sendError.value = { truckId: t.id, err: toApiError(err) };
+  } finally {
+    sending.value = null;
+    void zones.refresh();
+  }
+}
 
 const sectionOf = (zs: Zone[], id: number) => kindWords(zs.find((z) => z.zoneId === id)?.kind ?? "");
 
@@ -56,8 +84,10 @@ const barColor = (z: Zone) => (z.reserved > z.capacity ? "bg-red-600" : pct(z) >
 
 <template>
   <section aria-labelledby="capacity-title" class="space-y-3">
-    <div class="flex items-baseline justify-between">
-      <h2 id="capacity-title" class="card-title">{{ tr("Trucks and free space", "ট্রাক ও খালি জায়গা") }}</h2>
+    <SpaceSearch v-if="zones.data.value?.length" :zones="zones.data.value" />
+
+    <div class="flex items-baseline justify-between pt-2">
+      <h2 id="capacity-title" class="card-title">{{ tr("All trucks", "সব ট্রাক") }}</h2>
       <p class="text-xs text-slate-500" aria-live="off">
         <template v-if="zones.lastUpdated.value">{{ tr("Updated", "হালনাগাদ") }} {{ zones.lastUpdated.value.toLocaleTimeString() }}</template>
       </p>
@@ -76,21 +106,25 @@ const barColor = (z: Zone) => (z.reserved > z.capacity ? "bg-red-600" : pct(z) >
     >
       <ul class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
         <li v-for="t in trucks" :key="t.id" class="card">
-          <div class="flex items-start justify-between gap-2">
-            <div>
-              <h3 class="font-semibold text-slate-800">{{ t.code }}</h3>
-              <p class="text-xs text-slate-500">
-                {{ t.route }}<span v-if="t.inTransit"> {{ tr("· on the road", "· পথে আছে") }}</span>
-              </p>
-            </div>
-            <div class="flex shrink-0 flex-col items-end gap-1">
-              <StatusBadge :status="t.status" />
-              <span
-                v-if="t.full"
-                class="rounded bg-amber-100 px-1.5 py-0.5 text-xs font-semibold text-amber-900"
-              >{{ tr("Full", "ভর্তি") }}</span>
-            </div>
-          </div>
+          <span
+            class="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium"
+            :class="STATE_COLORS[t.state].badge"
+          >
+            <span class="h-2 w-2 rounded-full" :class="STATE_COLORS[t.state].dot" aria-hidden="true" />
+            {{ stateWords(t.state) }}
+          </span>
+          <h3 class="mt-2 font-semibold text-slate-800">{{ t.code }}</h3>
+          <p class="text-sm text-slate-600">{{ t.state === "STANDBY" ? tr(`Waits in ${t.hub}`, `${t.hub} শহরে অপেক্ষায়`) : t.route }}</p>
+          <p class="text-xs text-slate-500">
+            <template v-if="t.state === 'ON_ROAD' || t.state === 'RESCUING' || t.state === 'LATE'">
+              {{ tr(`Arrives in about ${duration(t.minutesToArrival)}`, `পৌঁছাবে প্রায় ${duration(t.minutesToArrival)} পরে`) }}
+            </template>
+            <template v-else-if="t.state === 'EMPTY' || t.state === 'LOADING'">
+              {{ tr("Leaves by itself when full", "ভর্তি হলে নিজেই রওনা হবে") }}
+            </template>
+            <template v-else-if="t.state === 'BROKEN_LOADED'">{{ tr("Go to Emergencies to rescue the cargo", "মাল উদ্ধার করতে “জরুরি সমস্যা” পেজে যান") }}</template>
+            <template v-else>&nbsp;</template>
+          </p>
           <ul class="mt-3 space-y-3">
             <li v-for="z in t.zones" :key="z.zoneId">
               <div class="flex justify-between text-xs">
@@ -114,6 +148,12 @@ const barColor = (z: Zone) => (z.reserved > z.capacity ? "bg-red-600" : pct(z) >
               </p>
             </li>
           </ul>
+          <div v-if="t.state === 'LOADING'" class="mt-3 space-y-2">
+            <button type="button" class="btn btn-secondary" :disabled="sending !== null || !operator.trim()" @click="send(t)">
+              {{ sending === t.id ? tr("Sending…", "পাঠানো হচ্ছে…") : tr("Send the truck now", "এখনই রওনা করান") }}
+            </button>
+          </div>
+          <ErrorBox v-if="sendError?.truckId === t.id" class="mt-2" :error="sendError.err" :title="tr('The truck was not sent', 'ট্রাক পাঠানো হয়নি')" />
           <details class="mt-3 border-t border-slate-100 pt-2 text-xs">
             <summary class="cursor-pointer rounded font-medium text-sky-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500">
               {{ tr(`On board: ${plural(t.load.length, "shipment")}`, `ট্রাকে আছে: ${t.load.length}টি চালান`) }}
@@ -124,7 +164,7 @@ const barColor = (z: Zone) => (z.reserved > z.capacity ? "bg-red-600" : pct(z) >
               <thead>
                 <tr class="text-left text-slate-500">
                   <th scope="col" class="py-1 pr-2 font-medium">{{ tr("Customer / order", "গ্রাহক / অর্ডার") }}</th>
-                  <th scope="col" class="py-1 pr-2 font-medium">{{ tr("Section", "অংশ") }}</th>
+                  <th scope="col" class="py-1 pr-2 font-medium">{{ tr("Zone", "জোন") }}</th>
                   <th scope="col" class="py-1 text-right font-medium">{{ tr("Pallets", "প্যালেট") }}</th>
                 </tr>
               </thead>

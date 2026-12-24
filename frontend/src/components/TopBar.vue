@@ -46,13 +46,13 @@ async function demoReset() {
 
 <template>
   <header class="border-b border-slate-200 bg-white">
-    <div class="mx-auto flex max-w-6xl flex-wrap items-end gap-3 px-4 py-3">
-      <div class="mr-auto">
+    <div class="mx-auto flex max-w-6xl items-start justify-between gap-3 px-4 pt-3">
+      <div>
         <h1 class="text-lg font-bold text-sky-800">Frostlane</h1>
         <p class="text-xs text-slate-500">{{ tr("Book space on refrigerated trucks, and rescue cargo when a truck fails", "ঠান্ডা ট্রাকে জায়গা বুক করুন, আর ট্রাক নষ্ট হলে মাল উদ্ধার করুন") }}</p>
       </div>
 
-      <div role="group" aria-label="Language / ভাষা" class="flex overflow-hidden rounded-md border border-slate-300">
+      <div role="group" aria-label="Language / ভাষা" class="flex shrink-0 overflow-hidden rounded-md border border-slate-300">
         <button
           v-for="l in LANGS"
           :key="l.id"
@@ -66,7 +66,9 @@ async function demoReset() {
           {{ l.label }}
         </button>
       </div>
+    </div>
 
+    <div class="mx-auto flex max-w-6xl flex-wrap items-end gap-3 px-4 py-3 sm:justify-end">
       <div class="w-full sm:w-48">
         <label for="operator" class="label">{{ tr("Your name", "আপনার নাম") }}</label>
         <input id="operator" v-model.trim="operator" class="input" :placeholder="tr('e.g. Rana', 'যেমন: রানা')" maxlength="100" autocomplete="off" />

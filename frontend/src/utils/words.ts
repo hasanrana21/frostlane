@@ -18,6 +18,7 @@ const STATUS: Words = {
   DEGRADED: ["Cooling failed", "কুলিং নষ্ট"],
   MAINTENANCE: ["In the workshop", "মেরামতে আছে"],
   DISABLED: ["Not in use", "ব্যবহারে নেই"],
+  STANDBY: ["Standby", "জরুরি কাজের জন্য রাখা"],
   // emergencies
   OPEN: ["Needs a rescue plan", "উদ্ধার পরিকল্পনা দরকার"],
   PLAN_PROPOSED: ["Waiting for approval", "অনুমোদনের অপেক্ষায়"],
@@ -106,6 +107,8 @@ const ERRORS: Words = {
   ],
   HUB_NOT_FOUND: ["This city is not in the system.", "এই শহরটি সিস্টেমে নেই।"],
   TRUCK_NOT_FOUND: ["This truck is not in the system.", "এই ট্রাকটি সিস্টেমে নেই।"],
+  TRUCK_EMPTY: ["This truck has no cargo, so it was not sent.", "এই ট্রাকে মাল নেই, তাই পাঠানো হয়নি।"],
+  TRUCK_NOT_READY: ["This truck has already left or is not working.", "এই ট্রাক আগেই রওনা হয়েছে বা সচল নেই।"],
   VALIDATION_ERROR: [
     "Some of the information is missing or not correct.",
     "কিছু তথ্য দেওয়া হয়নি বা ঠিক নেই।",
@@ -171,6 +174,7 @@ const ACTIONS: Words = {
   "rescue_plan.override": ["Choose a rescue truck by hand", "নিজে উদ্ধারের ট্রাক বাছাই"],
   "incident.plan_proposed": ["Emergency is waiting for approval", "জরুরি সমস্যা অনুমোদনের অপেক্ষায়"],
   "incident.escalate": ["No safe truck was found", "নিরাপদ ট্রাক পাওয়া যায়নি"],
+  "truck.depart": ["Truck left", "ট্রাক রওনা হয়েছে"],
   "demo.reset": ["Demo data was reset", "ডেমো নতুন করে শুরু হয়েছে"],
 };
 export const actionWords = (a: string) => pick(ACTIONS, a);
@@ -213,6 +217,7 @@ export const palletWords = (n: number) => tr(plural(n, "pallet"), `${n}টি �
 /** "operator:rana" -> "rana", "iot" -> "Truck sensor". */
 export function actorWords(actor: string): string {
   if (actor === "iot") return tr("Truck sensor", "ট্রাকের সেন্সর");
+  if (actor === "system") return tr("Automatic", "স্বয়ংক্রিয়");
   if (actor === "demo") return tr("Demo", "ডেমো");
   if (actor === "planner:unsafe-ai") return tr("Careless AI (test)", "অসতর্ক AI (পরীক্ষা)");
   if (actor.startsWith("planner:")) return tr("Rescue planner", "উদ্ধার পরিকল্পনাকারী");

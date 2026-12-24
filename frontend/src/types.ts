@@ -13,6 +13,7 @@ export type Zone = {
   truckCode: string;
   truckStatus: string;
   currentHubId: number | null;
+  minutesToArrival: number;
   originHubId: number;
   originCode: string;
   originName: string;
@@ -46,6 +47,7 @@ export type BookingAllocation = {
 };
 
 export type BookingResponse = {
+  departedTrucks?: string[]; // missing in answers stored before this field existed
   shipmentId: number;
   partnerId: string;
   shipmentRef: string;
@@ -55,6 +57,7 @@ export type BookingResponse = {
 };
 
 export type Incident = {
+  hubName: string; // last city the broken truck left
   id: number;
   status: string;
   version: number;

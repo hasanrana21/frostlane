@@ -5,7 +5,7 @@ import { ApiError, toApiError, useApi } from "../composables/useApi";
 import { useOperator } from "../composables/useOperator";
 import { usePolling } from "../composables/usePolling";
 import { newKey } from "../utils/id";
-import { actorWords, alertWords, duration, kindWords, palletWords, plural, reasonWords, tempRange } from "../utils/words";
+import { actorWords, alertWords, cityWords, duration, kindWords, palletWords, plural, reasonWords, tempRange } from "../utils/words";
 import type { DualApproveResult, IncidentDetail, Plan, Zone } from "../types";
 import AsyncState from "./AsyncState.vue";
 import ErrorBox from "./ErrorBox.vue";
@@ -29,7 +29,7 @@ const moveLabel = (m: Plan["moves"][number]) => {
   const z = zoneById.value.get(m.toZoneId);
   if (!z) return tr(`truck number ${m.toTruckId}`, `${m.toTruckId} নম্বর ট্রাক`);
   const kind = kindWords(z.kind).toLowerCase();
-  return tr(`truck ${z.truckCode} (${kind} section)`, `ট্রাক ${z.truckCode} (${kind} অংশ)`);
+  return tr(`truck ${z.truckCode} (${kind} zone)`, `ট্রাক ${z.truckCode} (${kind} জোন)`);
 };
 
 /** Why a plan was not used: name the decision that replaced it. */
@@ -128,7 +128,7 @@ const approve = (p: Plan) => {
       lines: [
         () => {
           const to = p.moves.map(moveLabel);
-          return tr(`Its place is now on ${to.join(" and ")}.`, `মালের জায়গা এখন ${to.join(" ও ")}-এ।`);
+          return tr(`Its place is now on ${to.join(" and ")}. The rescue has started.`, `মাল যাবে: ${to.join(" ও ")}। উদ্ধারের জন্য রওনা হয়েছে।`);
         },
       ],
     };
@@ -142,7 +142,7 @@ const ovZoneId = ref<number | null>(null);
 const zoneFits = (z: Zone) =>
   !!inc.value &&
   z.truckId !== inc.value.truckId &&
-  z.truckStatus === "ACTIVE" &&
+  (z.truckStatus === "ACTIVE" || z.truckStatus === "STANDBY") &&
   z.tempMin >= inc.value.reqTempMin &&
   z.tempMax <= inc.value.reqTempMax &&
   z.free >= inc.value.pallets;
@@ -228,9 +228,35 @@ const dualDemo = () =>
           </div>
         </div>
 
-        <p v-if="inc.status === 'ESCALATED'" class="rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-900">
-          {{ tr("The planner found no truck that has the right temperature, has enough space and arrives in time. A person has to solve this one.", "সঠিক তাপমাত্রা, যথেষ্ট জায়গা আর সময়মতো পৌঁছানো, তিনটিই মেলে এমন ট্রাক পাওয়া যায়নি। এটি একজন মানুষকে সমাধান করতে হবে।") }}
-        </p>
+        <div v-if="inc.status === 'ESCALATED'" class="space-y-2 rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-900">
+          <p>
+            {{
+              tr(
+                "One truck, several trucks together and the standby truck were all checked. None can take the cargo in time.",
+                "একটি ট্রাক, কয়েকটি ট্রাক মিলে আর জরুরি ট্রাক, সবই দেখা হয়েছে। কোনোটিই সময়মতো মাল নিতে পারবে না।",
+              )
+            }}
+          </p>
+          <p class="font-semibold">{{ tr("What to do now:", "এখন যা করবেন:") }}</p>
+          <ul class="list-disc space-y-1 pl-5">
+            <li>
+              {{
+                tr(
+                  `Phone a cold store near ${cityWords(inc.hubName)} and take the cargo there. You have ${duration(inc.minutesRemaining)}.`,
+                  `${cityWords(inc.hubName)} শহরের কাছের কোনো হিমাগারে ফোন করে মাল সেখানে নিন। সময় আছে ${duration(inc.minutesRemaining)}।`,
+                )
+              }}
+            </li>
+            <li>
+              {{
+                tr(
+                  "The system searches again every 30 seconds. If a truck gets free, a plan appears here by itself.",
+                  "সিস্টেম প্রতি 30 সেকেন্ডে নিজেই আবার খুঁজছে। কোনো ট্রাক খালি হলে এখানে পরিকল্পনা চলে আসবে।",
+                )
+              }}
+            </li>
+          </ul>
+        </div>
 
         <!-- Step 1 -->
         <div v-if="!closed" class="space-y-2 border-t border-slate-100 pt-3">
@@ -266,6 +292,9 @@ const dualDemo = () =>
                 <span class="text-sm font-medium text-slate-800">{{ tr("Plan", "পরিকল্পনা") }} {{ planNo(p) }}, {{ planSource(p) }}</span>
                 <StatusBadge :status="p.status" />
               </div>
+              <p v-if="p.moves.length > 1" class="text-sm text-slate-700">
+                {{ tr("No single truck has enough room, so the cargo is shared:", "একটি ট্রাকে সব মালের জায়গা নেই, তাই ভাগ করা হয়েছে:") }}
+              </p>
               <p v-for="(m, i) in p.moves" :key="i" class="text-sm text-slate-700">
                 {{ tr(`Move ${palletWords(m.pallets)} to ${moveLabel(m)}.`, `${palletWords(m.pallets)} যাবে: ${moveLabel(m)}।`) }}
               </p>

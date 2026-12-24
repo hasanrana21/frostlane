@@ -200,11 +200,19 @@ async function submit() {
             )
           }}
         </p>
+        <p v-if="result.body.departedTrucks?.length" class="text-sm text-slate-700">
+          {{
+            tr(
+              `Now full and on the road: ${result.body.departedTrucks.join(", ")}.`,
+              `ভর্তি হয়ে রওনা হয়েছে: ${result.body.departedTrucks.join(", ")}।`,
+            )
+          }}
+        </p>
         <table class="min-w-full divide-y divide-slate-200">
           <thead>
             <tr>
               <th scope="col" class="th">{{ tr("Truck", "ট্রাক") }}</th>
-              <th scope="col" class="th">{{ tr("Section", "অংশ") }}</th>
+              <th scope="col" class="th">{{ tr("Zone", "জোন") }}</th>
               <th scope="col" class="th text-right">{{ tr("Pallets", "প্যালেট") }}</th>
             </tr>
           </thead>

@@ -11,7 +11,7 @@ import TechDetails from "./TechDetails.vue";
 
 const api = useApi();
 const onlyProblems = ref(false);
-const group = ref<"" | "rescues" | "bookings" | "alerts">("");
+const group = ref<"" | "rescues" | "bookings" | "alerts" | "trucks">("");
 const incidentId = ref<number | "">("");
 
 const incidents = usePolling(async () => (await api.get<{ incidents: Incident[] }>("/incidents")).body.incidents, 10_000);
@@ -46,6 +46,11 @@ function about(e: AuditEntry): string[] {
         ? tr(`${plural(opened, "new emergency", "new emergencies")}.`, `${opened}টি নতুন জরুরি সমস্যা।`)
         : tr("No new emergency.", "নতুন কোনো জরুরি সমস্যা নেই।"),
     );
+  } else if (e.action === "truck.depart" && d.truckCode) {
+    out.push(`${tr("Truck", "ট্রাক")} ${String(d.truckCode)}${tr(".", "।")}`);
+    if (d.reason === "FULL") out.push(tr("It was full.", "ভর্তি হয়ে গিয়েছিল।"));
+    if (d.reason === "RESCUE") out.push(tr("It went to rescue cargo.", "মাল উদ্ধার করতে গেছে।"));
+    if (d.reason === "MANUAL") out.push(tr("It was sent by hand.", "হাতে পাঠানো হয়েছে।"));
   } else {
     const id = d.incidentId ?? (e.entityType === "incident" ? e.entityId : null);
     if (id) out.push(tr(`Emergency ${String(id)}.`, `জরুরি সমস্যা ${String(id)}।`));
@@ -69,6 +74,7 @@ function about(e: AuditEntry): string[] {
           <option value="">{{ tr("Everything", "সবকিছু") }}</option>
           <option value="rescues">{{ tr("Rescue decisions", "উদ্ধারের সিদ্ধান্ত") }}</option>
           <option value="bookings">{{ tr("Bookings", "বুকিং") }}</option>
+          <option value="trucks">{{ tr("Trucks leaving", "ট্রাক রওনা হওয়া") }}</option>
           <option value="alerts">{{ tr("Truck alerts", "ট্রাকের সতর্কবার্তা") }}</option>
         </select>
       </div>

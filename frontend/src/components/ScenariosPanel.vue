@@ -295,6 +295,12 @@ async function approveSafePlan() {
       <p class="mt-1 max-w-3xl text-sm text-slate-600">
         {{
           tr(
+            "This page is for testing, not for daily work. It creates four difficult situations with demo data, so you can see that the system handles them.",
+            "এই পেজ দৈনিক কাজের জন্য নয়, পরীক্ষার জন্য। এখানে ডেমো তথ্য দিয়ে চারটি কঠিন অবস্থা তৈরি করা হয়, যাতে দেখা যায় সিস্টেম সেগুলো সামলাতে পারে।",
+          )
+        }}
+        {{
+          tr(
             "Customers book space for cold cargo such as vaccines and seafood. Pick a problem below and press its button to watch it being handled.",
             "গ্রাহকরা টিকা বা মাছের মতো ঠান্ডা মালের জন্য জায়গা বুক করেন। নিচের একটি সমস্যা বেছে বোতাম চাপুন, আর দেখুন কীভাবে সামলানো হয়।",
           )
