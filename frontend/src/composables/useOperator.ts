@@ -1,27 +1,42 @@
-import { ref, watch } from "vue";
+import { ref } from "vue";
+import { tr } from "./useLang";
 
-const STORAGE_KEY = "frostlane.operator";
-const DEFAULT_NAME = "Dispatcher 1"; // so a first-time user can approve without setup
+// There is no login. Each time the page opens it gets one of these nicknames, so a
+// first-time user can approve at once and History shows different people. It can be edited.
+const NAMES: Array<[en: string, bn: string]> = [
+  ["Yeti", "ইয়েতি"],
+  ["Frosty", "ফ্রস্টি"],
+  ["Penguin", "পেঙ্গুইন"],
+  ["Igloo", "ইগলু"],
+  ["Icicle", "আইসিকল"],
+  ["Kulfi", "কুলফি"],
+  ["Snowball", "স্নোবল"],
+  ["Polar", "পোলার"],
+  ["Blizzard", "ব্লিজার্ড"],
+  ["Popsicle", "পপসিকল"],
+];
+const STORAGE_KEY = "frostlane.lastName"; // index of the last name, so it never comes twice in a row
 
-// localStorage can throw (private mode, disabled storage): never let that break the app.
-function load(): string {
+function pickName(): string {
+  let last = -1;
+  // localStorage can throw (private mode, disabled storage): never let that break the app.
   try {
-    return localStorage.getItem(STORAGE_KEY) ?? DEFAULT_NAME;
+    last = Number(localStorage.getItem(STORAGE_KEY) ?? -1);
   } catch {
-    return DEFAULT_NAME;
+    // ignore: a name may then repeat
   }
+  const others = NAMES.map((_, i) => i).filter((i) => i !== last);
+  const i = others[Math.floor(Math.random() * others.length)]!;
+  try {
+    localStorage.setItem(STORAGE_KEY, String(i));
+  } catch {
+    // ignore
+  }
+  return tr(...NAMES[i]!);
 }
 
 // Module-level ref: every component shares the same operator name.
-const operator = ref(load());
-
-watch(operator, (v) => {
-  try {
-    localStorage.setItem(STORAGE_KEY, v);
-  } catch {
-    // ignore: the name still works for this session
-  }
-});
+const operator = ref(pickName());
 
 export function useOperator() {
   return { operator };
