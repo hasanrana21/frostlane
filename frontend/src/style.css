@@ -38,3 +38,8 @@
     @apply px-3 py-2 align-top text-sm text-slate-800;
   }
 }
+
+/* Letter-spacing breaks up Bangla words. */
+:lang(bn) .th {
+  letter-spacing: normal;
+}

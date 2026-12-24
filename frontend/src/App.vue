@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { computed, ref } from "vue";
+import { tr } from "./composables/useLang";
 import AuditPanel from "./components/AuditPanel.vue";
 import BookingPanel from "./components/BookingPanel.vue";
 import CapacityBoard from "./components/CapacityBoard.vue";
@@ -9,14 +10,14 @@ import SimulatorsPanel from "./components/SimulatorsPanel.vue";
 import TabNav, { type TabId } from "./components/TabNav.vue";
 import TopBar from "./components/TopBar.vue";
 
-const tabs: Array<{ id: TabId; label: string }> = [
-  { id: "scenarios", label: "Start here" },
-  { id: "capacity", label: "Trucks" },
-  { id: "booking", label: "Book" },
-  { id: "incidents", label: "Emergencies" },
-  { id: "simulators", label: "Stress tests" },
-  { id: "audit", label: "History" },
-];
+const tabs = computed<Array<{ id: TabId; label: string }>>(() => [
+  { id: "scenarios", label: tr("Start here", "এখান থেকে শুরু") },
+  { id: "capacity", label: tr("Trucks", "ট্রাক") },
+  { id: "booking", label: tr("Book", "বুকিং") },
+  { id: "incidents", label: tr("Emergencies", "জরুরি সমস্যা") },
+  { id: "simulators", label: tr("Stress tests", "কঠিন পরীক্ষা") },
+  { id: "audit", label: tr("History", "ইতিহাস") },
+]);
 // Single page: the active screen is just a ref (no router). Only the active screen is
 // mounted, so only its data is polled.
 const tab = ref<TabId>("scenarios");

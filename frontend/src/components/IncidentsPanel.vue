@@ -1,9 +1,10 @@
 <script setup lang="ts">
+import { tr, type Text } from "../composables/useLang";
 import { computed, ref, watch } from "vue";
 import { ApiError, toApiError, useApi } from "../composables/useApi";
 import { usePolling } from "../composables/usePolling";
 import { newKey } from "../utils/id";
-import { duration, plural, statusWords } from "../utils/words";
+import { duration, palletWords, plural, statusWords } from "../utils/words";
 import type { Incident, Zone } from "../types";
 import AsyncState from "./AsyncState.vue";
 import ErrorBox from "./ErrorBox.vue";
@@ -37,7 +38,7 @@ const alertTruckId = ref<number | null>(null);
 const alertType = ref<"COOLING_FAILURE" | "DELAY">("COOLING_FAILURE");
 const delayMinutes = ref(90);
 const alertBusy = ref(false);
-const alertMsg = ref<string | null>(null);
+const alertMsg = ref<Text | null>(null);
 const alertError = ref<ApiError | null>(null);
 
 async function sendAlert() {
@@ -57,14 +58,27 @@ async function sendAlert() {
     );
     const n = r.body.createdIncidentIds.length;
     const already = r.body.affectedAllocationIds.length - n;
-    alertMsg.value =
+    const delayed = alertType.value === "DELAY";
+    alertMsg.value = () =>
       n > 0
-        ? `Alert received. ${plural(n, "new emergency", "new emergencies")}: see below for what to do.`
+        ? tr(
+            `Alert received. ${plural(n, "new emergency", "new emergencies")}: see below for what to do.`,
+            `সতর্কবার্তা পাওয়া গেছে। ${n}টি নতুন জরুরি সমস্যা: কী করতে হবে নিচে দেখুন।`,
+          )
         : already > 0
-          ? "Alert received. There is already an emergency for this cargo, so no second one was opened."
-          : alertType.value === "DELAY"
-            ? "Alert received. The cargo still arrives in time, so there is no emergency."
-            : "Alert received. The truck is not carrying anything, so there is no emergency.";
+          ? tr(
+              "Alert received. There is already an emergency for this cargo, so no second one was opened.",
+              "সতর্কবার্তা পাওয়া গেছে। এই মালের জন্য আগেই একটি জরুরি সমস্যা খোলা আছে, তাই আরেকটি খোলা হয়নি।",
+            )
+          : delayed
+            ? tr(
+                "Alert received. The cargo still arrives in time, so there is no emergency.",
+                "সতর্কবার্তা পাওয়া গেছে। মাল তবু সময়মতো পৌঁছাবে, তাই জরুরি সমস্যা নেই।",
+              )
+            : tr(
+                "Alert received. The truck is not carrying anything, so there is no emergency.",
+                "সতর্কবার্তা পাওয়া গেছে। ট্রাকে কোনো মাল নেই, তাই জরুরি সমস্যা নেই।",
+              );
     if (n > 0) selectedId.value = r.body.createdIncidentIds[0]!;
     void incidents.refresh();
     void zones.refresh();
@@ -84,46 +98,46 @@ function onChanged() {
 <template>
   <section aria-labelledby="inc-title" class="space-y-4">
     <div class="card space-y-3">
-      <h2 id="inc-title" class="card-title">Report a problem with a truck</h2>
+      <h2 id="inc-title" class="card-title">{{ tr("Report a problem with a truck", "ট্রাকের সমস্যা জানান") }}</h2>
       <p class="text-sm text-slate-600">
-        Normally the truck's own sensor does this. For the demo you can do it here. Try T-B-SICK, which is carrying vaccines.
+        {{ tr("Normally the truck's own sensor does this. For the demo you can do it here. Try T-B-SICK, which is carrying vaccines.", "সাধারণত ট্রাকের সেন্সর নিজেই এটা করে। ডেমোর জন্য এখান থেকে করতে পারেন। T-B-SICK দিয়ে চেষ্টা করুন, এতে টিকা আছে।") }}
       </p>
       <form class="flex flex-wrap items-end gap-3" @submit.prevent="sendAlert">
         <div class="w-full sm:w-64">
-          <label for="alert-truck" class="label">Which truck?</label>
+          <label for="alert-truck" class="label">{{ tr("Which truck?", "কোন ট্রাক?") }}</label>
           <select id="alert-truck" v-model.number="alertTruckId" class="input" required :disabled="!zones.data.value">
-            <option :value="null" disabled>{{ zones.data.value ? "Choose a truck" : "Loading…" }}</option>
+            <option :value="null" disabled>{{ zones.data.value ? tr("Choose a truck", "একটি ট্রাক বাছুন") : tr("Loading…", "লোড হচ্ছে…") }}</option>
             <option v-for="t in trucks" :key="t.id" :value="t.id">{{ t.code }} ({{ statusWords(t.status) }})</option>
           </select>
         </div>
         <div class="w-full sm:w-44">
-          <label for="alert-type" class="label">What happened?</label>
+          <label for="alert-type" class="label">{{ tr("What happened?", "কী হয়েছে?") }}</label>
           <select id="alert-type" v-model="alertType" class="input">
-            <option value="COOLING_FAILURE">The cooling failed</option>
-            <option value="DELAY">It is delayed</option>
+            <option value="COOLING_FAILURE">{{ tr("The cooling failed", "কুলিং নষ্ট হয়েছে") }}</option>
+            <option value="DELAY">{{ tr("It is delayed", "দেরি হচ্ছে") }}</option>
           </select>
         </div>
         <div v-if="alertType === 'DELAY'" class="w-36">
-          <label for="alert-delay" class="label">Delay (minutes)</label>
+          <label for="alert-delay" class="label">{{ tr("Delay (minutes)", "কত মিনিট দেরি") }}</label>
           <input id="alert-delay" v-model.number="delayMinutes" type="number" min="1" max="10080" class="input" required />
         </div>
         <button type="submit" class="btn btn-primary" :disabled="alertBusy || alertTruckId === null">
-          {{ alertBusy ? "Sending…" : "Send the alert" }}
+          {{ alertBusy ? tr("Sending…", "পাঠানো হচ্ছে…") : tr("Send the alert", "সতর্কবার্তা পাঠান") }}
         </button>
       </form>
-      <p v-if="alertMsg" role="status" class="text-sm text-emerald-700">{{ alertMsg }}</p>
-      <ErrorBox v-if="alertError" :error="alertError" title="The alert was not accepted" />
+      <p v-if="alertMsg" role="status" class="text-sm text-emerald-700">{{ alertMsg() }}</p>
+      <ErrorBox v-if="alertError" :error="alertError" :title="tr('The alert was not accepted', 'সতর্কবার্তাটি নেওয়া হয়নি')" />
     </div>
 
     <div class="grid gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
       <div class="card">
-        <h2 class="card-title mb-2">Emergencies</h2>
+        <h2 class="card-title mb-2">{{ tr("Emergencies", "জরুরি সমস্যা") }}</h2>
         <AsyncState
           :loading="incidents.loading.value"
           :error="incidents.error.value"
           :has-data="incidents.data.value !== null"
           :empty="(incidents.data.value?.length ?? 0) === 0"
-          empty-text="No emergencies. All cargo is fine."
+          :empty-text="tr('No emergencies. All cargo is fine.', 'কোনো জরুরি সমস্যা নেই। সব মাল ঠিক আছে।')"
         >
           <ul class="divide-y divide-slate-100">
             <li v-for="i in incidents.data.value" :key="i.id">
@@ -135,13 +149,13 @@ function onChanged() {
                 @click="selectedId = i.id"
               >
                 <div class="flex items-center justify-between gap-2">
-                  <span class="font-medium text-slate-800">Truck {{ i.truckCode }}</span>
+                  <span class="font-medium text-slate-800">{{ tr("Truck", "ট্রাক") }} {{ i.truckCode }}</span>
                   <StatusBadge :status="i.status" />
                 </div>
                 <p class="mt-0.5 text-xs text-slate-500">
-                  Order {{ i.shipmentRef }} · {{ plural(i.pallets, "pallet") }}
+                  {{ tr("Order", "অর্ডার") }} {{ i.shipmentRef }} · {{ palletWords(i.pallets) }}
                   <template v-if="i.status !== 'RESOLVED' && i.status !== 'DISMISSED'">
-                    · <span :class="i.minutesRemaining < 60 ? 'font-semibold text-red-700' : ''">{{ duration(i.minutesRemaining) }} until it spoils</span>
+                    · <span :class="i.minutesRemaining < 60 ? 'font-semibold text-red-700' : ''">{{ tr(`${duration(i.minutesRemaining)} until it spoils`, `নষ্ট হতে বাকি ${duration(i.minutesRemaining)}`) }}</span>
                   </template>
                 </p>
               </button>
@@ -157,7 +171,7 @@ function onChanged() {
         :zones="zones.data.value ?? []"
         @changed="onChanged"
       />
-      <div v-else class="card flex items-center justify-center text-sm text-slate-500">Choose an emergency to see what to do.</div>
+      <div v-else class="card flex items-center justify-center text-sm text-slate-500">{{ tr("Choose an emergency to see what to do.", "কী করতে হবে দেখতে একটি জরুরি সমস্যা বাছুন।") }}</div>
     </div>
   </section>
 </template>

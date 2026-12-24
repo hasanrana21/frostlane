@@ -1,7 +1,8 @@
 <script setup lang="ts">
+import { tr } from "../composables/useLang";
 import { computed } from "vue";
 import type { ApiError } from "../composables/useApi";
-import { ERROR_WORDS, FIELD_WORDS } from "../utils/words";
+import { errorWords, fieldWords } from "../utils/words";
 import TechDetails from "./TechDetails.vue";
 
 const props = defineProps<{ error: ApiError; title?: string }>();
@@ -20,10 +21,10 @@ const tech = computed(() => {
 
 <template>
   <div role="alert" class="space-y-1 rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">
-    <p class="font-semibold">{{ title ?? "This did not work" }}</p>
-    <p>{{ ERROR_WORDS[error.code] ?? error.message }}</p>
+    <p class="font-semibold">{{ title ?? tr("This did not work", "কাজটি হয়নি") }}</p>
+    <p>{{ errorWords(error.code, error.message) }}</p>
     <ul v-if="issues.length" class="list-disc pl-5">
-      <li v-for="(i, idx) in issues" :key="idx">{{ FIELD_WORDS[i.path] ?? i.path }}: {{ i.message }}</li>
+      <li v-for="(i, idx) in issues" :key="idx">{{ fieldWords(i.path) }}: {{ tr(i.message, "ঠিক নেই, আবার দেখুন") }}</li>
     </ul>
     <TechDetails :items="tech" />
   </div>

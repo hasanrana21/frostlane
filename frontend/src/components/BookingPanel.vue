@@ -1,8 +1,9 @@
 <script setup lang="ts">
+import { tr } from "../composables/useLang";
 import { computed, onMounted, reactive, ref } from "vue";
 import { ApiError, toApiError, useApi } from "../composables/useApi";
 import { newKey } from "../utils/id";
-import { duration, kindWords, plural } from "../utils/words";
+import { cityWords, duration, kindWords, palletWords } from "../utils/words";
 import type { BookingResponse, Zone } from "../types";
 import ErrorBox from "./ErrorBox.vue";
 import TechDetails from "./TechDetails.vue";
@@ -40,8 +41,8 @@ onMounted(loadHubs);
 const newRef = () => `PO-${Math.floor(1000 + Math.random() * 9000)}`;
 
 const TEMPS = {
-  chilled: { label: "Chilled, 2 to 8 °C (vaccines, fresh food)", min: 2, max: 8 },
-  frozen: { label: "Frozen, −25 to −18 °C (seafood, ice cream)", min: -25, max: -18 },
+  chilled: { label: () => tr("Chilled, 2 to 8 °C (vaccines, fresh food)", "ঠান্ডা, 2 থেকে 8 °C (টিকা, তাজা খাবার)"), min: 2, max: 8 },
+  frozen: { label: () => tr("Frozen, −25 to −18 °C (seafood, ice cream)", "হিমায়িত, −25 থেকে −18 °C (সামুদ্রিক মাছ, আইসক্রিম)"), min: -25, max: -18 },
 } as const;
 type Temp = keyof typeof TEMPS | "custom";
 
@@ -76,7 +77,7 @@ const error = ref<{ key: string; sent: Body; err: ApiError } | null>(null);
 const replayed = computed(() => result.value?.status === 200);
 const trucksUsed = computed(() => new Set(result.value?.body.allocations.map((a) => a.truckId)).size);
 const sectionOf = (zoneId: number) => kindWords(zones.value.find((z) => z.zoneId === zoneId)?.kind ?? "");
-const hubName = (id: number | null) => hubs.value.find((h) => h.id === id)?.name ?? "";
+const hubName = (id: number | null) => cityWords(hubs.value.find((h) => h.id === id)?.name ?? "");
 
 // Same form contents -> same request key, so a second press (or a retry after a timeout) is
 // recognised as the same order. Changing anything makes it a new request.
@@ -108,96 +109,103 @@ async function submit() {
 <template>
   <section aria-labelledby="booking-title" class="grid gap-4 lg:grid-cols-2">
     <form class="card space-y-3" @submit.prevent="submit">
-      <h2 id="booking-title" class="card-title">Book space for a shipment</h2>
-      <p class="text-sm text-slate-600">The form is filled in with an example. Change what you need, then press Book.</p>
+      <h2 id="booking-title" class="card-title">{{ tr("Book space for a shipment", "চালানের জন্য জায়গা বুক করুন") }}</h2>
+      <p class="text-sm text-slate-600">{{ tr("The form is filled in with an example. Change what you need, then press Book.", "ফর্মে একটি উদাহরণ দেওয়া আছে। যা দরকার বদলান, তারপর “বুক করুন” চাপুন।") }}</p>
 
-      <ErrorBox v-if="hubsError" :error="hubsError" title="Could not load the cities" />
+      <ErrorBox v-if="hubsError" :error="hubsError" :title="tr('Could not load the cities', 'শহরের তালিকা আনা যায়নি')" />
 
       <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div>
-          <label for="b-origin" class="label">From</label>
+          <label for="b-origin" class="label">{{ tr("From", "কোথা থেকে") }}</label>
           <select id="b-origin" v-model.number="form.originHubId" class="input" required :disabled="hubsLoading">
-            <option v-if="hubsLoading" :value="null">Loading…</option>
-            <option v-for="h in hubs" :key="h.id" :value="h.id" :disabled="h.id === form.destinationHubId">{{ h.name }}</option>
+            <option v-if="hubsLoading" :value="null">{{ tr("Loading…", "লোড হচ্ছে…") }}</option>
+            <option v-for="h in hubs" :key="h.id" :value="h.id" :disabled="h.id === form.destinationHubId">{{ cityWords(h.name) }}</option>
           </select>
         </div>
         <div>
-          <label for="b-dest" class="label">To</label>
+          <label for="b-dest" class="label">{{ tr("To", "কোথায়") }}</label>
           <select id="b-dest" v-model.number="form.destinationHubId" class="input" required :disabled="hubsLoading">
-            <option v-if="hubsLoading" :value="null">Loading…</option>
-            <option v-for="h in hubs" :key="h.id" :value="h.id" :disabled="h.id === form.originHubId">{{ h.name }}</option>
+            <option v-if="hubsLoading" :value="null">{{ tr("Loading…", "লোড হচ্ছে…") }}</option>
+            <option v-for="h in hubs" :key="h.id" :value="h.id" :disabled="h.id === form.originHubId">{{ cityWords(h.name) }}</option>
           </select>
         </div>
         <div>
-          <label for="b-pallets" class="label">How many pallets?</label>
+          <label for="b-pallets" class="label">{{ tr("How many pallets?", "কতটি প্যালেট?") }}</label>
           <input id="b-pallets" v-model.number="form.pallets" type="number" min="1" max="1000" class="input" required />
         </div>
         <div>
-          <label for="b-fresh" class="label">Stays fresh for (hours)</label>
+          <label for="b-fresh" class="label">{{ tr("Stays fresh for (hours)", "কত ঘণ্টা ভালো থাকে") }}</label>
           <input id="b-fresh" v-model.number="form.freshHours" type="number" min="0.5" max="336" step="0.5" class="input" required />
         </div>
         <div class="sm:col-span-2">
-          <label for="b-temp" class="label">Temperature</label>
+          <label for="b-temp" class="label">{{ tr("Temperature", "তাপমাত্রা") }}</label>
           <select id="b-temp" v-model="form.temp" class="input">
-            <option v-for="(t, k) in TEMPS" :key="k" :value="k">{{ t.label }}</option>
-            <option value="custom">Other…</option>
+            <option v-for="(t, k) in TEMPS" :key="k" :value="k">{{ t.label() }}</option>
+            <option value="custom">{{ tr("Other…", "অন্য…") }}</option>
           </select>
         </div>
         <template v-if="form.temp === 'custom'">
           <div>
-            <label for="b-tmin" class="label">Coldest allowed (°C)</label>
+            <label for="b-tmin" class="label">{{ tr("Coldest allowed (°C)", "সর্বনিম্ন তাপমাত্রা (°C)") }}</label>
             <input id="b-tmin" v-model.number="form.customMin" type="number" min="-60" max="30" class="input" required />
           </div>
           <div>
-            <label for="b-tmax" class="label">Warmest allowed (°C)</label>
+            <label for="b-tmax" class="label">{{ tr("Warmest allowed (°C)", "সর্বোচ্চ তাপমাত্রা (°C)") }}</label>
             <input id="b-tmax" v-model.number="form.customMax" type="number" min="-60" max="30" class="input" required />
           </div>
         </template>
         <div>
-          <label for="b-partner" class="label">Customer</label>
+          <label for="b-partner" class="label">{{ tr("Customer", "গ্রাহক") }}</label>
           <input id="b-partner" v-model.trim="form.partnerId" class="input" required maxlength="100" />
         </div>
         <div>
-          <label for="b-ref" class="label">Order number</label>
+          <label for="b-ref" class="label">{{ tr("Order number", "অর্ডার নম্বর") }}</label>
           <div class="flex gap-1">
             <input id="b-ref" v-model.trim="form.shipmentRef" class="input" required maxlength="100" />
-            <button type="button" class="btn btn-secondary" aria-label="New order number" @click="form.shipmentRef = newRef()">
-              New
+            <button type="button" class="btn btn-secondary" :aria-label="tr('New order number', 'নতুন অর্ডার নম্বর')" @click="form.shipmentRef = newRef()">
+              {{ tr("New", "নতুন") }}
             </button>
           </div>
         </div>
       </div>
       <button type="submit" class="btn btn-primary w-full sm:w-auto" :disabled="submitting || hubsLoading">
-        {{ submitting ? "Booking…" : "Book" }}
+        {{ submitting ? tr("Booking…", "বুক হচ্ছে…") : tr("Book", "বুক করুন") }}
       </button>
     </form>
 
     <div class="card space-y-3" aria-live="polite">
-      <h2 class="card-title">Result</h2>
-      <p v-if="submitting" class="text-sm text-slate-500">Looking for space…</p>
+      <h2 class="card-title">{{ tr("Result", "ফলাফল") }}</h2>
+      <p v-if="submitting" class="text-sm text-slate-500">{{ tr("Looking for space…", "জায়গা খোঁজা হচ্ছে…") }}</p>
       <p v-else-if="!result && !error" class="text-sm text-slate-500">
-        After you press Book, you will see here which truck takes your pallets.
+        {{ tr("After you press Book, you will see here which truck takes your pallets.", "“বুক করুন” চাপলে কোন ট্রাক আপনার প্যালেট নেবে, তা এখানে দেখা যাবে।") }}
       </p>
 
       <template v-if="result">
         <p v-if="replayed" class="rounded-md bg-sky-50 px-3 py-2 text-sm text-sky-900">
-          <span class="font-semibold">This order was already booked.</span> Nothing was booked a second time. This is the
-          booking you already have:
+          <span class="font-semibold">{{ tr("This order was already booked.", "এই অর্ডার আগেই বুক করা আছে।") }}</span> {{ tr("Nothing was booked a second time. This is the booking you already have:", "দ্বিতীয়বার কিছু বুক হয়নি। আপনার আগের বুকিংটি এই:") }}
         </p>
         <p v-else class="rounded-md bg-emerald-50 px-3 py-2 text-sm text-emerald-900">
-          <span class="font-semibold">✔ Booked.</span> All {{ result.body.pallets }} pallets of order
-          {{ result.body.shipmentRef }} have a place, {{ hubName(result.sent.originHubId) }} →
-          {{ hubName(result.sent.destinationHubId) }}.
+          <span class="font-semibold">{{ tr("✔ Booked.", "✔ বুক হয়েছে।") }}</span> {{
+            tr(
+              `All ${result.body.pallets} pallets of order ${result.body.shipmentRef} have a place`,
+              `অর্ডার ${result.body.shipmentRef}-এর ${result.body.pallets}টি প্যালেটই জায়গা পেয়েছে`,
+            )
+          }}, {{ hubName(result.sent.originHubId) }} → {{ hubName(result.sent.destinationHubId) }}{{ tr(".", "।") }}
         </p>
         <p v-if="trucksUsed > 1" class="text-sm text-slate-700">
-          No single truck had enough room, so the order is shared by {{ trucksUsed }} trucks.
+          {{
+            tr(
+              `No single truck had enough room, so the order is shared by ${trucksUsed} trucks.`,
+              `একটি ট্রাকে সব মালের জায়গা ছিল না, তাই অর্ডারটি ${trucksUsed}টি ট্রাকে ভাগ হয়েছে।`,
+            )
+          }}
         </p>
         <table class="min-w-full divide-y divide-slate-200">
           <thead>
             <tr>
-              <th scope="col" class="th">Truck</th>
-              <th scope="col" class="th">Section</th>
-              <th scope="col" class="th text-right">Pallets</th>
+              <th scope="col" class="th">{{ tr("Truck", "ট্রাক") }}</th>
+              <th scope="col" class="th">{{ tr("Section", "অংশ") }}</th>
+              <th scope="col" class="th text-right">{{ tr("Pallets", "প্যালেট") }}</th>
             </tr>
           </thead>
           <tbody class="divide-y divide-slate-100">
@@ -209,22 +217,29 @@ async function submit() {
           </tbody>
         </table>
         <p v-if="!replayed" class="text-xs text-slate-500">
-          Pressing Book again with the same details is safe: the order is not booked twice.
+          {{ tr("Pressing Book again with the same details is safe: the order is not booked twice.", "একই তথ্য দিয়ে আবার চাপলেও সমস্যা নেই: অর্ডার দুবার বুক হবে না।") }}
         </p>
         <TechDetails :items="{ status: result.status, shipmentId: result.body.shipmentId, 'Idempotency-Key': result.key }" />
       </template>
 
       <template v-if="error">
-        <ErrorBox :error="error.err" title="Not booked" />
+        <ErrorBox :error="error.err" :title="tr('Not booked', 'বুক হয়নি')" />
         <p v-if="error.err.code === 'INSUFFICIENT_CAPACITY'" class="text-sm text-slate-700">
-          You asked for {{ plural(Number(error.err.details?.requested), "pallet") }};
-          {{ Number(error.err.details?.available) }} can be booked now. Try fewer pallets, or try again later.
+          {{
+            tr(
+              `You asked for ${palletWords(Number(error.err.details?.requested))}; ${Number(error.err.details?.available)} can be booked now. Try fewer pallets, or try again later.`,
+              `আপনি চেয়েছেন ${palletWords(Number(error.err.details?.requested))}; এখন ${Number(error.err.details?.available)}টি বুক করা যাবে। কম প্যালেট দিয়ে বা পরে আবার চেষ্টা করুন।`,
+            )
+          }}
         </p>
         <p v-else-if="error.err.code === 'ARRIVES_TOO_LATE'" class="text-sm text-slate-700">
-          Your cargo stays fresh for {{ duration(error.sent.spoilageWindowMinutes) }}. {{
+          {{ tr(`Your cargo stays fresh for ${duration(error.sent.spoilageWindowMinutes)}.`, `আপনার মাল ভালো থাকে ${duration(error.sent.spoilageWindowMinutes)}।`) }} {{
             Number(error.err.details?.available) === 0
-              ? "No truck on this route arrives in that time."
-              : `Trucks that arrive in that time have room for ${plural(Number(error.err.details?.available), "pallet")}, and you need ${Number(error.err.details?.requested)}.`
+              ? tr("No truck on this route arrives in that time.", "এই পথের কোনো ট্রাক ততক্ষণে পৌঁছাবে না।")
+              : tr(
+                  `Trucks that arrive in that time have room for ${palletWords(Number(error.err.details?.available))}, and you need ${Number(error.err.details?.requested)}.`,
+                  `যে ট্রাকগুলো ততক্ষণে পৌঁছাবে তাতে ${palletWords(Number(error.err.details?.available))}ের জায়গা আছে, আপনার দরকার ${Number(error.err.details?.requested)}টি।`,
+                )
           }}
         </p>
       </template>

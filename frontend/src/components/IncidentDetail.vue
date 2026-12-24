@@ -1,10 +1,11 @@
 <script setup lang="ts">
+import { tr, type Text } from "../composables/useLang";
 import { computed, ref, watch } from "vue";
 import { ApiError, toApiError, useApi } from "../composables/useApi";
 import { useOperator } from "../composables/useOperator";
 import { usePolling } from "../composables/usePolling";
 import { newKey } from "../utils/id";
-import { ALERT_WORDS, actorWords, duration, kindWords, plural, reasonWords, tempRange } from "../utils/words";
+import { actorWords, alertWords, duration, kindWords, palletWords, plural, reasonWords, tempRange } from "../utils/words";
 import type { DualApproveResult, IncidentDetail, Plan, Zone } from "../types";
 import AsyncState from "./AsyncState.vue";
 import ErrorBox from "./ErrorBox.vue";
@@ -26,54 +27,58 @@ const proposedCount = computed(() => inc.value?.plans.filter((p) => p.status ===
 const zoneById = computed(() => new Map(props.zones.map((z) => [z.zoneId, z])));
 const moveLabel = (m: Plan["moves"][number]) => {
   const z = zoneById.value.get(m.toZoneId);
-  return z ? `truck ${z.truckCode} (${kindWords(z.kind).toLowerCase()} section)` : `truck number ${m.toTruckId}`;
+  if (!z) return tr(`truck number ${m.toTruckId}`, `${m.toTruckId} নম্বর ট্রাক`);
+  const kind = kindWords(z.kind).toLowerCase();
+  return tr(`truck ${z.truckCode} (${kind} section)`, `ট্রাক ${z.truckCode} (${kind} অংশ)`);
 };
 
 /** Why a plan was not used: name the decision that replaced it. */
 const supersededBy = computed(() => {
   const win = inc.value?.plans.find((p) => p.status === "APPROVED");
-  return win ? `Not used, because ${actorWords(win.decidedBy ?? "")} approved plan ${planNo(win)}.` : "Not used.";
+  if (!win) return tr("Not used.", "ব্যবহার হয়নি।");
+  const who = actorWords(win.decidedBy ?? "");
+  return tr(`Not used, because ${who} approved plan ${planNo(win)}.`, `ব্যবহার হয়নি, কারণ ${who} পরিকল্পনা ${planNo(win)} অনুমোদন করেছেন।`);
 });
 /** 1, 2, 3 within this emergency instead of the database id. */
 const planNo = (p: Plan) => inc.value!.plans.findIndex((x) => x.id === p.id) + 1;
 const planNoById = (id: unknown) => (inc.value?.plans.findIndex((x) => x.id === id) ?? -1) + 1 || "?";
 const planSource = (p: Plan) =>
   p.source === "MANUAL"
-    ? `chosen by ${actorWords(p.createdBy)}`
+    ? tr(`chosen by ${actorWords(p.createdBy)}`, `বেছেছেন ${actorWords(p.createdBy)}`)
     : p.validation.planner === "unsafe-ai"
-      ? "from the careless AI (test)"
-      : "from the rescue planner";
+      ? tr("from the careless AI (test)", "অসতর্ক AI-এর দেওয়া (পরীক্ষা)")
+      : tr("from the rescue planner", "উদ্ধার পরিকল্পনাকারীর দেওয়া");
 
 // One action at a time; `busy` names it so only that button shows "…".
 const busy = ref<string | null>(null);
-type Notice = { kind: "ok" | "warn" | "error"; title: string; lines: string[]; error?: ApiError; tech?: Record<string, unknown> };
+type Notice = { kind: "ok" | "warn" | "error"; title: Text; lines: Text[]; error?: ApiError; tech?: Record<string, unknown> };
 const notice = ref<Notice | null>(null);
 
 /** Turn an API error into a clear message. */
 function explain(e: ApiError): Notice {
   const d = e.details ?? {};
-  const reasons = Array.isArray(d.reasons) ? (d.reasons as string[]).map(reasonWords) : [];
+  const reasons = Array.isArray(d.reasons) ? (d.reasons as string[]).map((r) => () => reasonWords(r)) : [];
   const tech = { status: e.status, code: e.code, message: e.message, ...d };
   if (e.code === "PLAN_STALE") {
     return {
       kind: "warn",
-      title: "This plan is out of date, so nothing was moved",
-      lines: [...reasons, "Press “Find a safe truck” to get a new plan."],
+      title: () => tr("This plan is out of date, so nothing was moved", "পরিকল্পনাটি পুরোনো হয়ে গেছে, তাই কিছু সরানো হয়নি"),
+      lines: [...reasons, () => tr("Press “Find a safe truck” to get a new plan.", "নতুন পরিকল্পনার জন্য “নিরাপদ ট্রাক খুঁজুন” চাপুন।")],
       tech,
     };
   }
   if (e.code === "REJECTED_CONFLICT") {
     return {
       kind: "warn",
-      title: "Someone else was faster",
-      lines: ["This emergency changed before your decision arrived, so yours was not used. The page now shows the latest situation."],
+      title: () => tr("Someone else was faster", "অন্য কেউ আগে সিদ্ধান্ত নিয়েছেন"),
+      lines: [() => tr("This emergency changed before your decision arrived, so yours was not used. The page now shows the latest situation.", "আপনার সিদ্ধান্ত পৌঁছানোর আগেই অবস্থা বদলে গেছে, তাই সেটি ব্যবহার হয়নি। পেজে এখন সর্বশেষ অবস্থা দেখাচ্ছে।")],
       tech,
     };
   }
   if (e.code === "PLAN_INVALID") {
-    return { kind: "warn", title: "The safety check blocked this truck. Nothing was moved.", lines: reasons, tech };
+    return { kind: "warn", title: () => tr("The safety check blocked this truck. Nothing was moved.", "নিরাপত্তা যাচাই এই ট্রাকটি আটকেছে। কিছু সরানো হয়নি।"), lines: reasons, tech };
   }
-  return { kind: "error", title: "This did not work", lines: [], error: e };
+  return { kind: "error", title: () => tr("This did not work", "কাজটি হয়নি"), lines: [], error: e };
 }
 
 async function run(name: string, fn: () => Promise<Notice>) {
@@ -100,12 +105,12 @@ const propose = (planner: "local" | "unsafe-ai") =>
     const blocked = r.body.plans.length - ok;
     if (planner === "unsafe-ai") {
       return ok === 0
-        ? { kind: "ok", title: `The careless AI made ${plural(blocked, "bad plan")}. The safety check blocked all of them.`, lines: ["The reasons are below. Nothing was moved."] }
-        : { kind: "warn", title: `${plural(ok, "AI plan")} passed the safety check, ${blocked} blocked.`, lines: [] };
+        ? { kind: "ok", title: () => tr(`The careless AI made ${plural(blocked, "bad plan")}. The safety check blocked all of them.`, `অসতর্ক AI ${blocked}টি খারাপ পরিকল্পনা দিয়েছে। নিরাপত্তা যাচাই সবগুলো আটকেছে।`), lines: [() => tr("The reasons are below. Nothing was moved.", "কারণ নিচে লেখা আছে। কিছু সরানো হয়নি।")] }
+        : { kind: "warn", title: () => tr(`${plural(ok, "AI plan")} passed the safety check, ${blocked} blocked.`, `AI-এর ${ok}টি পরিকল্পনা নিরাপত্তা যাচাইয়ে টিকেছে, ${blocked}টি আটকেছে।`), lines: [] };
     }
     return ok > 0
-      ? { kind: "ok", title: "A safe truck was found", lines: ["Nothing has moved yet. Check the plan below and approve it."] }
-      : { kind: "warn", title: "No safe truck was found", lines: ["You can choose a truck yourself below, or try again later."] };
+      ? { kind: "ok", title: () => tr("A safe truck was found", "নিরাপদ ট্রাক পাওয়া গেছে"), lines: [() => tr("Nothing has moved yet. Check the plan below and approve it.", "এখনো কিছু সরানো হয়নি। নিচের পরিকল্পনা দেখে অনুমোদন দিন।")] }
+      : { kind: "warn", title: () => tr("No safe truck was found", "নিরাপদ ট্রাক পাওয়া যায়নি"), lines: [() => tr("You can choose a truck yourself below, or try again later.", "নিচে নিজে ট্রাক বেছে নিতে পারেন, বা পরে আবার চেষ্টা করুন।")] };
   });
 
 // ---- Approve (optimistic: sends the version this screen shows) ----
@@ -119,8 +124,13 @@ const approve = (p: Plan) => {
     );
     return {
       kind: "ok",
-      title: "Approved. The cargo is rescued.",
-      lines: [`Its place is now on ${p.moves.map(moveLabel).join(" and ")}.`],
+      title: () => tr("Approved. The cargo is rescued.", "অনুমোদন হয়েছে। মাল উদ্ধার হয়েছে।"),
+      lines: [
+        () => {
+          const to = p.moves.map(moveLabel);
+          return tr(`Its place is now on ${to.join(" and ")}.`, `মালের জায়গা এখন ${to.join(" ও ")}-এ।`);
+        },
+      ],
     };
   });
 };
@@ -148,7 +158,7 @@ const override = () => {
       targetTruckZoneId: ovZoneId.value,
       pallets: inc.value!.pallets, // the safety check only accepts moving all of them
     });
-    return { kind: "ok", title: "Done. The cargo is rescued.", lines: ["Its place is now on the truck you chose."] };
+    return { kind: "ok", title: () => tr("Done. The cargo is rescued.", "হয়ে গেছে। মাল উদ্ধার হয়েছে।"), lines: [() => tr("Its place is now on the truck you chose.", "মালের জায়গা এখন আপনার বাছা ট্রাকে।")] };
   });
 };
 
@@ -161,7 +171,10 @@ const dualDemo = () =>
     const w = dual.value.winner;
     return {
       kind: "ok",
-      title: w ? `${w.operator} was first. Only that decision counts.` : "Nobody could approve.",
+      title: () =>
+        w
+          ? tr(`${w.operator} was first. Only that decision counts.`, `${w.operator} আগে ছিলেন। শুধু সেই সিদ্ধান্তই গণ্য হয়েছে।`)
+          : tr("Nobody could approve.", "কেউ অনুমোদন দিতে পারেননি।"),
       lines: [],
     };
   });
@@ -178,15 +191,19 @@ const dualDemo = () =>
       <div v-if="inc" class="space-y-4">
         <div class="space-y-1">
           <div class="flex flex-wrap items-start justify-between gap-2">
-            <h2 class="card-title">{{ ALERT_WORDS[inc.alertType] ?? inc.alertType }}: truck {{ inc.truckCode }}</h2>
+            <h2 class="card-title">{{ alertWords(inc.alertType) }}: {{ tr("truck", "ট্রাক") }} {{ inc.truckCode }}</h2>
             <StatusBadge :status="inc.status" />
           </div>
           <p class="text-sm text-slate-700">
-            {{ plural(inc.pallets, "pallet") }} of order {{ inc.shipmentRef }} must stay at
-            {{ tempRange(inc.reqTempMin, inc.reqTempMax) }}.
+            {{
+              tr(
+                `${palletWords(inc.pallets)} of order ${inc.shipmentRef} must stay at ${tempRange(inc.reqTempMin, inc.reqTempMax)}.`,
+                `অর্ডার ${inc.shipmentRef}-এর ${palletWords(inc.pallets)} ${tempRange(inc.reqTempMin, inc.reqTempMax)} তাপমাত্রায় রাখতে হবে।`,
+              )
+            }}
             <template v-if="!closed">
-              Time left before the cargo spoils:
-              <span class="font-semibold" :class="inc.minutesRemaining < 60 ? 'text-red-700' : ''">{{ duration(inc.minutesRemaining) }}</span>.
+              {{ tr("Time left before the cargo spoils:", "মাল নষ্ট হতে সময় বাকি:") }}
+              <span class="font-semibold" :class="inc.minutesRemaining < 60 ? 'text-red-700' : ''">{{ duration(inc.minutesRemaining) }}</span>{{ tr(".", "।") }}
             </template>
           </p>
           <TechDetails
@@ -199,46 +216,44 @@ const dualDemo = () =>
 
         <!-- What the last action did -->
         <div v-if="notice" role="status" aria-live="polite">
-          <ErrorBox v-if="notice.kind === 'error' && notice.error" :error="notice.error" :title="notice.title" />
+          <ErrorBox v-if="notice.kind === 'error' && notice.error" :error="notice.error" :title="notice.title()" />
           <div
             v-else
             class="space-y-1 rounded-md border p-3 text-sm"
             :class="notice.kind === 'ok' ? 'border-emerald-200 bg-emerald-50 text-emerald-900' : 'border-amber-300 bg-amber-50 text-amber-900'"
           >
-            <p class="font-semibold">{{ notice.title }}</p>
-            <p v-for="(l, i) in notice.lines" :key="i">{{ l }}</p>
+            <p class="font-semibold">{{ notice.title() }}</p>
+            <p v-for="(l, i) in notice.lines" :key="i">{{ l() }}</p>
             <TechDetails v-if="notice.tech" :items="notice.tech" />
           </div>
         </div>
 
         <p v-if="inc.status === 'ESCALATED'" class="rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-900">
-          The planner found no truck that has the right temperature, has enough space and arrives in time. A person has to
-          solve this one.
+          {{ tr("The planner found no truck that has the right temperature, has enough space and arrives in time. A person has to solve this one.", "সঠিক তাপমাত্রা, যথেষ্ট জায়গা আর সময়মতো পৌঁছানো, তিনটিই মেলে এমন ট্রাক পাওয়া যায়নি। এটি একজন মানুষকে সমাধান করতে হবে।") }}
         </p>
 
         <!-- Step 1 -->
         <div v-if="!closed" class="space-y-2 border-t border-slate-100 pt-3">
-          <h3 class="text-sm font-semibold text-slate-800">Step 1: find a truck that can take the cargo</h3>
+          <h3 class="text-sm font-semibold text-slate-800">{{ tr("Step 1: find a truck that can take the cargo", "ধাপ 1: মাল নিতে পারবে এমন ট্রাক খুঁজুন") }}</h3>
           <div class="flex flex-wrap gap-2">
             <button type="button" class="btn btn-primary" :disabled="busy !== null" @click="propose('local')">
-              {{ busy === "propose-local" ? "Searching…" : "Find a safe truck" }}
+              {{ busy === "propose-local" ? tr("Searching…", "খোঁজা হচ্ছে…") : tr("Find a safe truck", "নিরাপদ ট্রাক খুঁজুন") }}
             </button>
             <button type="button" class="btn btn-secondary" :disabled="busy !== null" @click="propose('unsafe-ai')">
-              {{ busy === "propose-unsafe-ai" ? "Asking…" : "Test: ask a careless AI" }}
+              {{ busy === "propose-unsafe-ai" ? tr("Asking…", "জিজ্ঞেস করা হচ্ছে…") : tr("Test: ask a careless AI", "পরীক্ষা: অসতর্ক AI-কে জিজ্ঞেস করুন") }}
             </button>
           </div>
           <p class="text-xs text-slate-500">
-            Every plan, from anyone, goes through the same safety check: temperature, free space, arrival time. The careless
-            AI gives bad advice on purpose, to show that it gets blocked.
+            {{ tr("Every plan, from anyone, goes through the same safety check: temperature, free space, arrival time. The careless AI gives bad advice on purpose, to show that it gets blocked.", "যে-ই পরিকল্পনা দিক, একই নিরাপত্তা যাচাই হয়: তাপমাত্রা, খালি জায়গা, পৌঁছানোর সময়। অসতর্ক AI ইচ্ছা করেই খারাপ পরামর্শ দেয়, যাতে দেখা যায় সেটি আটকে যায়।") }}
           </p>
         </div>
 
         <!-- Step 2 -->
         <div class="space-y-2" :class="closed ? 'border-t border-slate-100 pt-3' : ''">
-          <h3 class="text-sm font-semibold text-slate-800">{{ closed ? "What was decided" : "Step 2: check the plan and approve it" }}</h3>
-          <p v-if="inc.plans.length === 0" class="text-sm text-slate-500">No plans yet. Do step 1 first.</p>
+          <h3 class="text-sm font-semibold text-slate-800">{{ closed ? tr("What was decided", "কী সিদ্ধান্ত হয়েছে") : tr("Step 2: check the plan and approve it", "ধাপ 2: পরিকল্পনা দেখে অনুমোদন দিন") }}</h3>
+          <p v-if="inc.plans.length === 0" class="text-sm text-slate-500">{{ tr("No plans yet. Do step 1 first.", "এখনো কোনো পরিকল্পনা নেই। আগে ধাপ 1 করুন।") }}</p>
           <p v-if="!hasOperator && !closed" class="rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-900">
-            Write your name at the top of the page first, so the history shows who decided.
+            {{ tr("Write your name at the top of the page first, so the history shows who decided.", "আগে পেজের উপরে আপনার নাম লিখুন, যাতে ইতিহাসে দেখা যায় কে সিদ্ধান্ত নিয়েছেন।") }}
           </p>
           <ul v-if="inc.plans.length" class="space-y-2">
             <li
@@ -248,16 +263,16 @@ const dualDemo = () =>
               :class="p.status === 'REJECTED' ? 'border-red-200 bg-red-50/50' : p.status === 'APPROVED' ? 'border-emerald-200 bg-emerald-50/50' : 'border-slate-200'"
             >
               <div class="flex flex-wrap items-center justify-between gap-2">
-                <span class="text-sm font-medium text-slate-800">Plan {{ planNo(p) }}, {{ planSource(p) }}</span>
+                <span class="text-sm font-medium text-slate-800">{{ tr("Plan", "পরিকল্পনা") }} {{ planNo(p) }}, {{ planSource(p) }}</span>
                 <StatusBadge :status="p.status" />
               </div>
               <p v-for="(m, i) in p.moves" :key="i" class="text-sm text-slate-700">
-                Move {{ plural(m.pallets, "pallet") }} to {{ moveLabel(m) }}.
+                {{ tr(`Move ${palletWords(m.pallets)} to ${moveLabel(m)}.`, `${palletWords(m.pallets)} যাবে: ${moveLabel(m)}।`) }}
               </p>
               <ul v-if="p.validation.reasons?.length" class="list-disc pl-5 text-sm text-red-800">
                 <li v-for="r in p.validation.reasons" :key="r">{{ reasonWords(r) }}</li>
               </ul>
-              <p v-if="p.status === 'APPROVED'" class="text-xs text-slate-600">Approved by {{ actorWords(p.decidedBy ?? "") }}.</p>
+              <p v-if="p.status === 'APPROVED'" class="text-xs text-slate-600">{{ tr(`Approved by ${actorWords(p.decidedBy ?? "")}.`, `অনুমোদন দিয়েছেন ${actorWords(p.decidedBy ?? "")}।`) }}</p>
               <p v-else-if="p.status === 'SUPERSEDED'" class="text-xs text-slate-600">{{ supersededBy }}</p>
               <button
                 v-if="p.status === 'PROPOSED' && inc.status === 'PLAN_PROPOSED'"
@@ -266,7 +281,7 @@ const dualDemo = () =>
                 :disabled="busy !== null || !hasOperator"
                 @click="approve(p)"
               >
-                {{ busy === `approve-${p.id}` ? "Approving…" : "Approve and move the cargo" }}
+                {{ busy === `approve-${p.id}` ? tr("Approving…", "অনুমোদন হচ্ছে…") : tr("Approve and move the cargo", "অনুমোদন দিন ও মাল সরান") }}
               </button>
               <TechDetails
                 :items="{
@@ -279,10 +294,10 @@ const dualDemo = () =>
           </ul>
           <div v-if="!closed && proposedCount >= 2" class="rounded-md bg-slate-50 p-3">
             <button type="button" class="btn btn-secondary" :disabled="busy !== null" @click="dualDemo">
-              {{ busy === "dual" ? "Running…" : "Test: two managers approve at once" }}
+              {{ busy === "dual" ? tr("Running…", "চলছে…") : tr("Test: two managers approve at once", "পরীক্ষা: দুই ম্যানেজার একসঙ্গে অনুমোদন দেন") }}
             </button>
             <p class="mt-1 text-xs text-slate-500">
-              Two pretend managers, ops-A and ops-B, approve different plans in the same second.
+              {{ tr("Two pretend managers, ops-A and ops-B, approve different plans in the same second.", "দুজন কাল্পনিক ম্যানেজার, ops-A ও ops-B, একই সেকেন্ডে আলাদা পরিকল্পনা অনুমোদন দেন।") }}
             </p>
           </div>
         </div>
@@ -295,8 +310,8 @@ const dualDemo = () =>
             class="rounded-md border p-2 text-sm"
             :class="a.status === 200 ? 'border-emerald-200 bg-emerald-50' : 'border-amber-300 bg-amber-50'"
           >
-            <p class="font-medium">{{ a.operator }} chose plan {{ planNoById(a.planId) }}</p>
-            <p>{{ a.status === 200 ? "✔ Approved" : a.status === 409 ? "Told that it was already decided" : "Did not work" }}</p>
+            <p class="font-medium">{{ tr(`${a.operator} chose plan ${planNoById(a.planId)}`, `${a.operator} বেছেছেন পরিকল্পনা ${planNoById(a.planId)}`) }}</p>
+            <p>{{ a.status === 200 ? tr("✔ Approved", "✔ অনুমোদন হয়েছে") : a.status === 409 ? tr("Told that it was already decided", "জানানো হয়েছে, আগেই সিদ্ধান্ত হয়ে গেছে") : tr("Did not work", "কাজ হয়নি") }}</p>
             <TechDetails :items="{ status: a.status, code: a.body.error, expectedVersion: dual.expectedVersion }" />
           </li>
         </ul>
@@ -304,32 +319,41 @@ const dualDemo = () =>
         <!-- Manual choice -->
         <details v-if="!closed" class="border-t border-slate-100 pt-3">
           <summary class="cursor-pointer rounded text-sm font-semibold text-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500">
-            Or choose a truck yourself
+            {{ tr("Or choose a truck yourself", "অথবা নিজে ট্রাক বাছুন") }}
           </summary>
           <form class="mt-2 space-y-2" @submit.prevent="override">
             <p :id="`ov-hint-${inc.id}`" class="text-xs text-slate-600">
-              All {{ inc.pallets }} pallets go to one truck. The safety check runs when you press the button; it also checks
-              if the truck can get there in time.
+              {{
+                tr(
+                  `All ${inc.pallets} pallets go to one truck. The safety check runs when you press the button; it also checks if the truck can get there in time.`,
+                  `${inc.pallets}টি প্যালেটই এক ট্রাকে যাবে। বোতাম চাপলে নিরাপত্তা যাচাই হবে; ট্রাক সময়মতো পৌঁছাবে কি না, সেটিও দেখা হবে।`,
+                )
+              }}
             </p>
             <p v-if="fitting.length === 0" class="rounded-md bg-amber-50 p-2 text-xs text-amber-900">
-              No working truck has the right temperature and room for all {{ inc.pallets }} pallets right now.
+              {{
+                tr(
+                  `No working truck has the right temperature and room for all ${inc.pallets} pallets right now.`,
+                  `এই মুহূর্তে সঠিক তাপমাত্রায় ${inc.pallets}টি প্যালেটের জায়গা আছে এমন সচল ট্রাক নেই।`,
+                )
+              }}
             </p>
             <label class="flex items-center gap-2 text-xs text-slate-700">
               <input v-model="showAll" type="checkbox" class="h-4 w-4 rounded border-slate-300 focus-visible:ring-2 focus-visible:ring-sky-500" />
-              Also show trucks that do not fit (to test the safety check)
+              {{ tr("Also show trucks that do not fit (to test the safety check)", "যেগুলো উপযুক্ত নয় সেগুলোও দেখান (নিরাপত্তা যাচাই পরীক্ষার জন্য)") }}
             </label>
             <div class="flex flex-wrap items-end gap-3">
               <div class="w-full sm:w-80">
-                <label :for="`ov-zone-${inc.id}`" class="label">Truck</label>
+                <label :for="`ov-zone-${inc.id}`" class="label">{{ tr("Truck", "ট্রাক") }}</label>
                 <select :id="`ov-zone-${inc.id}`" v-model.number="ovZoneId" class="input" required :aria-describedby="`ov-hint-${inc.id}`">
-                  <option :value="null" disabled>Choose a truck</option>
+                  <option :value="null" disabled>{{ tr("Choose a truck", "একটি ট্রাক বাছুন") }}</option>
                   <option v-for="z in choices" :key="z.zoneId" :value="z.zoneId">
-                    {{ z.truckCode }}, {{ kindWords(z.kind).toLowerCase() }}, {{ z.free }} free{{ zoneFits(z) ? "" : " (does not fit)" }}
+                    {{ z.truckCode }}, {{ kindWords(z.kind).toLowerCase() }}, {{ tr(`${z.free} free`, `${z.free}টি খালি`) }}{{ zoneFits(z) ? "" : tr(" (does not fit)", " (উপযুক্ত নয়)") }}
                   </option>
                 </select>
               </div>
               <button type="submit" class="btn btn-secondary" :disabled="busy !== null || !hasOperator || ovZoneId === null">
-                {{ busy === "override" ? "Checking…" : "Move the cargo to this truck" }}
+                {{ busy === "override" ? tr("Checking…", "যাচাই হচ্ছে…") : tr("Move the cargo to this truck", "মাল এই ট্রাকে সরান") }}
               </button>
             </div>
           </form>
