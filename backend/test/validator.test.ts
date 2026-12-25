@@ -3,22 +3,24 @@ import { validatePlan } from "../src/rescue/validator.js";
 import { LocalScorerPlanner, UnsafeAiSimulator } from "../src/rescue/planners.js";
 import { PlannerOutput, type PlanProposal, type RescueContext } from "../src/rescue/types.js";
 
-// Pure unit tests: no DB, no API. Hubs: 1 = distressed hub, 2 = 60 min away.
+// Pure unit tests: no DB, no API. Hubs: 1 = distressed hub, 2 = 60 min away,
+// 3 = the cargo's destination, 60 min from hub 1.
 function ctx(over: Partial<RescueContext> = {}): RescueContext {
   return {
     incidentId: 1,
-    minutesRemaining: 120,
-    distressed: { truckId: 1, hubId: 1, allocationId: 1, zoneId: 10, pallets: 4, reqTempMin: 2, reqTempMax: 8 },
+    minutesRemaining: 180,
+    distressed: { truckId: 1, hubId: 1, destinationHubId: 3, allocationId: 1, zoneId: 10, pallets: 4, reqTempMin: 2, reqTempMax: 8 },
     fleet: [
-      { truckId: 1, truckCode: "SICK", status: "DEGRADED", hubId: 1, zones: [z(10, "CHILLED", 4)] },
-      { truckId: 2, truckCode: "NEAR", status: "ACTIVE", hubId: 1, zones: [z(20, "CHILLED", 6)] },
-      { truckId: 3, truckCode: "FAR", status: "ACTIVE", hubId: 2, zones: [z(30, "CHILLED", 10)] },
-      { truckId: 4, truckCode: "ICE", status: "ACTIVE", hubId: 1, zones: [z(40, "FROZEN", 12)] },
-      { truckId: 5, truckCode: "SHOP", status: "MAINTENANCE", hubId: 1, zones: [z(50, "CHILLED", 12)] },
+      { truckId: 1, truckCode: "SICK", status: "DEGRADED", hubId: 1, destinationHubId: 3, ownCargoMinutesLeft: null, zones: [z(10, "CHILLED", 4)] },
+      { truckId: 2, truckCode: "NEAR", status: "ACTIVE", hubId: 1, destinationHubId: 3, ownCargoMinutesLeft: null, zones: [z(20, "CHILLED", 6)] },
+      { truckId: 3, truckCode: "FAR", status: "ACTIVE", hubId: 2, destinationHubId: 3, ownCargoMinutesLeft: null, zones: [z(30, "CHILLED", 10)] },
+      { truckId: 4, truckCode: "ICE", status: "ACTIVE", hubId: 1, destinationHubId: 3, ownCargoMinutesLeft: null, zones: [z(40, "FROZEN", 12)] },
+      { truckId: 5, truckCode: "SHOP", status: "MAINTENANCE", hubId: 1, destinationHubId: 3, ownCargoMinutesLeft: null, zones: [z(50, "CHILLED", 12)] },
     ],
     travel: [
       { fromHubId: 2, toHubId: 1, minutes: 60 },
       { fromHubId: 1, toHubId: 2, minutes: 60 },
+      { fromHubId: 1, toHubId: 3, minutes: 60 },
     ],
     ...over,
   };
@@ -56,9 +58,31 @@ describe("validatePlan (pure)", () => {
     expect(split.reasons).toEqual(["INSUFFICIENT_CAPACITY"]);
   });
 
-  it("DEADLINE_MISSED: travel 60 + transfer 15 > 70 minutes left", () => {
-    expect(validatePlan(plan(3, 30), ctx({ minutesRemaining: 74 })).reasons).toEqual(["DEADLINE_MISSED"]);
-    expect(validatePlan(plan(3, 30), ctx({ minutesRemaining: 75 })).ok).toBe(true); // boundary: <= is fine
+  it("DEADLINE_MISSED: 60 to the broken truck + 15 transfer + 60 to the destination > minutes left", () => {
+    expect(validatePlan(plan(3, 30), ctx({ minutesRemaining: 134 })).reasons).toEqual(["DEADLINE_MISSED"]);
+    expect(validatePlan(plan(3, 30), ctx({ minutesRemaining: 135 })).ok).toBe(true); // boundary: <= is fine
+  });
+
+  it("DEADLINE_MISSED: no known way from the broken truck to the destination", () => {
+    const c = ctx({ travel: ctx().travel.filter((t) => t.toHubId !== 3) });
+    expect(validatePlan(plan(2, 20), c).reasons).toEqual(["DEADLINE_MISSED"]);
+  });
+
+  it("WRONG_DESTINATION: an ACTIVE truck must go where the cargo goes, a STANDBY truck may take over the route", () => {
+    const goesTo2 = (status: string) =>
+      ctx({ fleet: ctx().fleet.map((t) => (t.truckId === 2 ? { ...t, status, destinationHubId: 2 } : t)) });
+    expect(validatePlan(plan(2, 20), goesTo2("ACTIVE")).reasons).toEqual(["WRONG_DESTINATION"]);
+    expect(validatePlan(plan(2, 20), goesTo2("STANDBY")).ok).toBe(true);
+  });
+
+  it("OWN_CARGO_LATE: the detour must not spoil what the rescue truck already carries", async () => {
+    // NEAR delivers in 15 + 60 = 75 min.
+    const own = (ownCargoMinutesLeft: number) =>
+      ctx({ fleet: ctx().fleet.map((t) => (t.truckId === 2 ? { ...t, ownCargoMinutesLeft } : t)) });
+    expect(validatePlan(plan(2, 20), own(74)).reasons).toEqual(["OWN_CARGO_LATE"]);
+    expect(validatePlan(plan(2, 20), own(75)).ok).toBe(true);
+    const out = PlannerOutput.parse(await new LocalScorerPlanner().propose(own(74)));
+    expect(out[0]!.moves[0]!.toTruckId).toBe(3); // the planner takes the next truck
   });
 
   it("TRUCK_INACTIVE: rescue truck in MAINTENANCE, or the distressed truck itself", () => {
@@ -90,10 +114,17 @@ describe("planner output is untrusted", () => {
     expect(await new LocalScorerPlanner().propose(ctx({ minutesRemaining: 10 }))).toEqual([]);
   });
 
+  it("LocalScorerPlanner skips a nearer truck that goes to another city", async () => {
+    const c = ctx({ fleet: ctx().fleet.map((t) => (t.truckId === 2 ? { ...t, destinationHubId: 2 } : t)) });
+    const out = PlannerOutput.parse(await new LocalScorerPlanner().propose(c));
+    expect(out[0]!.moves).toEqual([{ toTruckId: 3, toZoneId: 30, pallets: 4 }]);
+    expect(validatePlan(out[0]!, c).ok).toBe(true);
+  });
+
   it("LocalScorerPlanner: one truck, then a split, then standby", async () => {
     const need = (pallets: number, over: Partial<RescueContext> = {}) =>
       ctx({ distressed: { ...ctx().distressed, pallets }, ...over });
-    const standby = { truckId: 6, truckCode: "SPARE", status: "STANDBY", hubId: 1, zones: [z(60, "CHILLED", 20)] };
+    const standby = { truckId: 6, truckCode: "SPARE", status: "STANDBY", hubId: 1, destinationHubId: 2, ownCargoMinutesLeft: null, zones: [z(60, "CHILLED", 20)] };
     const fleet = [...ctx().fleet, standby];
     const run = async (c: RescueContext) => {
       const [p] = PlannerOutput.parse(await new LocalScorerPlanner().propose(c));

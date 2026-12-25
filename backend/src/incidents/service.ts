@@ -114,7 +114,7 @@ export async function proposeRescue(incidentId: number, plannerName: string): Pr
       escalationReason =
         plans.length === 0
           ? `NO_FEASIBLE_RESCUE: ACTIVE and STANDBY trucks together have no fitting space for ${fresh.ctx.distressed.pallets} pallets ` +
-            `that can arrive within ${fresh.ctx.minutesRemaining} min (travel + ${TRANSFER_MINUTES} min transfer)`
+            `that can deliver within ${fresh.ctx.minutesRemaining} min (travel + ${TRANSFER_MINUTES} min transfer + travel to the destination)`
           : `LOCAL_PLAN_REJECTED: ${[...new Set(plans.flatMap((p) => p.validation.reasons))].join(",")}`;
     }
 
@@ -164,6 +164,7 @@ const INCIDENT_SELECT = sql`
          a.id AS "allocationId", a.pallets, a.status AS "allocationStatus",
          s.id AS "shipmentId", s.partner_id AS "partnerId", s.shipment_ref AS "shipmentRef",
          s.req_temp_min AS "reqTempMin", s.req_temp_max AS "reqTempMax", s.status AS "shipmentStatus",
+         s.destination_hub_id AS "destinationHubId",
          z.id AS "zoneId", z.code AS "zoneCode", t.id AS "truckId", t.code AS "truckCode", t.status AS "truckStatus",
          h.name AS "hubName",
          (SELECT count(*)::int FROM rescue_plans p WHERE p.incident_id = i.id) AS "planCount"

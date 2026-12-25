@@ -12,6 +12,8 @@ export const IncidentParams = z.object({ id: dbIdParam });
 export const ApproveBody = z.object({ expectedVersion: dbId }).strict();
 export type ApproveBody = z.infer<typeof ApproveBody>;
 
+export const DismissBody = ApproveBody; // the version the operator saw
+
 export const OverrideBody = z
   .object({
     expectedVersion: dbId,

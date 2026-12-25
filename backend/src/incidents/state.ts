@@ -48,10 +48,12 @@ export async function transitionIncident(
 /** Which incident statuses each action may resolve from. */
 export const APPROVE_FROM: readonly IncidentStatus[] = ["PLAN_PROPOSED"];
 export const OVERRIDE_FROM: readonly IncidentStatus[] = ["OPEN", "PLAN_PROPOSED", "ESCALATED"];
+export const DISMISS_FROM: readonly IncidentStatus[] = ["OPEN", "PLAN_PROPOSED", "ESCALATED"];
 
 /**
  * Rescue plan state machine (M4):
  *   PROPOSED -> APPROVED (approve / override) | SUPERSEDED (another plan of the incident was approved)
  *   REJECTED, APPROVED, SUPERSEDED: final.
  * Shipment (M4): AT_RISK -> RESCUED when its at-risk pallets moved to a rescue truck.
+ *   AT_RISK / RESCUED -> CANCELLED when its last pallets left the network (incident DISMISSED).
  */

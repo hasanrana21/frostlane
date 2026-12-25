@@ -205,8 +205,8 @@ async function rescue(): Promise<Line[]> {
       text: () =>
         safe
           ? tr(
-              `The planner found a safe truck: ${truckOf(safe)}. Right temperature, enough space, arrives in time.`,
-              `নিরাপদ ট্রাক পাওয়া গেছে: ${truckOf(safe)}। তাপমাত্রা ঠিক, যথেষ্ট জায়গা আছে, সময়মতো পৌঁছাবে।`,
+              `The planner found a safe truck: ${truckOf(safe)}. Right destination and temperature, enough space, delivers in time.`,
+              `নিরাপদ ট্রাক পাওয়া গেছে: ${truckOf(safe)}। গন্তব্য ও তাপমাত্রা ঠিক, যথেষ্ট জায়গা আছে, সময়মতো পৌঁছাবে।`,
             )
           : tr("No safe truck was found.", "নিরাপদ ট্রাক পাওয়া যায়নি।"),
     },

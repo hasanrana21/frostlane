@@ -1,4 +1,4 @@
-import { MAX_MOVES, TRANSFER_MINUTES, tempFits, travelMinutes, type RescueContext } from "./types.js";
+import { MAX_MOVES, TRANSFER_MINUTES, deliveryMinutes, goesToDestination, keepsOwnCargoSafe, tempFits, travelMinutes, type RescueContext } from "./types.js";
 
 /**
  * A rescue planner only PROPOSES. Its return value is `unknown` on purpose: the caller
@@ -15,8 +15,9 @@ type Candidate = { truckId: number; zoneId: number; free: number; minutes: numbe
 
 /**
  * Local, deterministic scorer. No external API.
- * Candidates: zones on OTHER trucks that fit the temperature rule, have free pallets and can
- * reach the distressed truck's hub before the deadline.
+ * Candidates: zones on OTHER trucks that go to the cargo's destination, fit the temperature
+ * rule, have free pallets and can deliver the cargo before the deadline, without spoiling what
+ * they already carry.
  *
  * It tries these steps in order and proposes the first one that works:
  *   1. one ACTIVE truck takes everything
@@ -45,10 +46,12 @@ export class LocalScorerPlanner implements RescuePlanner {
   private candidates(ctx: RescueContext, status: string): Candidate[] {
     const d = ctx.distressed;
     return ctx.fleet
-      .filter((t) => t.truckId !== d.truckId && t.status === status)
+      .filter((t) => t.truckId !== d.truckId && t.status === status && goesToDestination(ctx, t))
       .flatMap((t) => {
         const travel = travelMinutes(ctx, t.hubId, d.hubId);
-        if (travel === null || travel + TRANSFER_MINUTES > ctx.minutesRemaining) return [];
+        const delivery = deliveryMinutes(ctx, t.hubId);
+        if (travel === null || delivery === null || delivery > ctx.minutesRemaining) return [];
+        if (!keepsOwnCargoSafe(t, delivery)) return [];
         return t.zones
           .filter((z) => z.free > 0 && tempFits(z, d.reqTempMin, d.reqTempMax))
           .map((z) => ({

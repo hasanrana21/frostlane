@@ -86,7 +86,7 @@ const TRUCKS: TruckSeed[] = [
     etaInterval: "8 hours",
     zones: [{ ...CHILLED, code: "Z1", capacity: 12 }],
   },
-  // Everyday trucks on more routes. They must stay off the scenario routes DHK->KHL, KHL->CTG
+  // Everyday trucks on more routes. They must stay off the scenario routes DHK->KHL, SYL->DHK
   // and KHL->DHK, which rely on having exactly the trucks listed for them.
   {
     code: "T-201", status: "ACTIVE", origin: "DHK", destination: "RAJ", atOrigin: true,
@@ -167,22 +167,22 @@ const TRUCKS: TruckSeed[] = [
   },
   // ---- Scenario B (rescue), all around Sylhet (SYL) ----
   // Distressed truck: in transit out of SYL, carries one chilled shipment (seeded below).
-  // Send it a COOLING_FAILURE alert to start the scenario. The ETA (2 h) is inside the cargo's
-  // 3 h spoilage window, so only a delay of more than 1 h puts the cargo at risk.
+  // Send it a COOLING_FAILURE alert to start the scenario. The ETA (7 h) is inside the cargo's
+  // 8 h spoilage window, so only a delay of more than 1 h puts the cargo at risk.
   {
     code: "T-B-SICK", status: "ACTIVE", origin: "SYL", destination: "DHK", atOrigin: false,
-    etaInterval: "2 hours",
+    etaInterval: "7 hours",
     zones: [{ ...CHILLED, code: "Z1", capacity: 8 }],
   },
-  // Nearby rescuer: same hub, compatible chilled zone, plenty of free pallets.
+  // Nearby rescuer: same hub and destination, compatible chilled zone, plenty of free pallets.
   {
-    code: "T-B-RESCUE", status: "ACTIVE", origin: "SYL", destination: "CTG", atOrigin: true,
+    code: "T-B-RESCUE", status: "ACTIVE", origin: "SYL", destination: "DHK", atOrigin: true,
     etaInterval: "7 hours",
     zones: [{ ...CHILLED, code: "Z1", capacity: 10 }],
   },
   // Frozen-only truck at the same hub: wrong temperature, the validator must reject it.
   {
-    code: "T-B-FROZEN", status: "ACTIVE", origin: "SYL", destination: "KHL", atOrigin: true,
+    code: "T-B-FROZEN", status: "ACTIVE", origin: "SYL", destination: "DHK", atOrigin: true,
     etaInterval: "8 hours",
     zones: [{ ...FROZEN, code: "Z1", capacity: 12 }],
   },
@@ -195,20 +195,20 @@ const TRUCKS: TruckSeed[] = [
     zones: [{ ...CHILLED, code: "Z1", capacity: 8 }],
   },
   // Two compatible rescuers at KHL, each with 6 free chilled pallets.
-  // RESCUE-1 is the only chilled truck on KHL->CTG (a booking there can take its space).
+  // Both go to DHK like the cargo. A small KHL->DHK booking takes space on RESCUE-1 (lowest zone id).
   {
-    code: "T-C-RESCUE-1", status: "ACTIVE", origin: "KHL", destination: "CTG", atOrigin: true,
+    code: "T-C-RESCUE-1", status: "ACTIVE", origin: "KHL", destination: "DHK", atOrigin: true,
     etaInterval: "9 hours",
     zones: [{ ...CHILLED, code: "Z1", capacity: 6 }],
   },
   {
-    code: "T-C-RESCUE-2", status: "ACTIVE", origin: "KHL", destination: "SYL", atOrigin: true,
+    code: "T-C-RESCUE-2", status: "ACTIVE", origin: "KHL", destination: "DHK", atOrigin: true,
     etaInterval: "8 hours",
     zones: [{ ...CHILLED, code: "Z1", capacity: 6 }],
   },
   // Frozen-only truck at KHL: a manual override onto it must fail with TEMP_MISMATCH.
   {
-    code: "T-C-FROZEN", status: "ACTIVE", origin: "KHL", destination: "SYL", atOrigin: true,
+    code: "T-C-FROZEN", status: "ACTIVE", origin: "KHL", destination: "DHK", atOrigin: true,
     etaInterval: "8 hours",
     zones: [{ ...FROZEN, code: "Z1", capacity: 12 }],
   },
@@ -231,12 +231,14 @@ type ShipmentSeed = {
 const SHIPMENTS: ShipmentSeed[] = [
   {
     partnerId: "scenario-b", shipmentRef: "B-VACCINE-1", truck: "T-B-SICK", zone: "Z1",
-    pallets: 4, reqTempMin: 2, reqTempMax: 8, spoilageWindowMinutes: 180,
+    pallets: 4, reqTempMin: 2, reqTempMax: 8, // Rescue from SYL takes 15 + 240 min; the clock runs from the seed / reset, so leave time to
+    // try the demo. Below 495, or trucks from Dhaka and Cumilla could rescue it too.
+    spoilageWindowMinutes: 480,
     origin: "SYL", destination: "DHK",
   },
   {
     partnerId: "scenario-c", shipmentRef: "C-INSULIN-1", truck: "T-C-SICK", zone: "Z1",
-    pallets: 4, reqTempMin: 2, reqTempMax: 8, spoilageWindowMinutes: 240,
+    pallets: 4, reqTempMin: 2, reqTempMax: 8, spoilageWindowMinutes: 450, // rescue from KHL: 15 + 270 min, plus time to try the demo
     origin: "KHL", destination: "DHK", status: "AT_RISK",
   },
 ];
@@ -395,7 +397,7 @@ async function seedScenarioCIncident(
     ON CONFLICT (event_id) DO NOTHING
     RETURNING id`);
   if (alert.rows.length === 0) return;
-  // Deadline relative to the DB clock: alert time + spoilage window.
+  // Deadline = booking time + spoilage window; alert and booking are seeded at the same now().
   const inc = await tx.execute<{ id: number }>(sql`
     INSERT INTO incidents (alert_id, allocation_id, status, version, deadline_at)
     SELECT ${alert.rows[0]!.id}, ${allocationId}, 'PLAN_PROPOSED', 2,

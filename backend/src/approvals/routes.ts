@@ -8,11 +8,12 @@ import {
   ApproveBody,
   ApproveParams,
   AuditQuery,
+  DismissBody,
   IdempotencyKeyHeader,
   IncidentParams,
   OverrideBody,
 } from "./schema.js";
-import { approvePlan, overridePlan } from "./service.js";
+import { approvePlan, dismissIncident, overridePlan } from "./service.js";
 
 /** Outcome of a failed attempt, for the audit row written in a SEPARATE transaction. */
 function failureOutcome(err: unknown): "REJECTED_CONFLICT" | "PLAN_STALE" | "CONFLICT" | "FAILED" {
@@ -26,7 +27,7 @@ function failureOutcome(err: unknown): "REJECTED_CONFLICT" | "PLAN_STALE" | "CON
 async function auditAttemptFailure(
   req: FastifyRequest,
   action: string,
-  source: "PLANNER" | "MANUAL",
+  source: "PLANNER" | "MANUAL" | null,
   err: unknown,
   extra: Record<string, unknown>,
 ): Promise<void> {
@@ -89,6 +90,20 @@ export async function approvalRoutes(app: FastifyInstance): Promise<void> {
       return reply.status(result.status).send(result.body);
     } catch (err) {
       await auditAttemptFailure(req, "rescue_plan.override", "MANUAL", err, { request: raw ?? null });
+      throw err;
+    }
+  });
+
+  // The cargo was taken to a cold store: close the emergency without a rescue truck.
+  app.post("/incidents/:id/dismiss", async (req) => {
+    const raw = req.body as Record<string, unknown> | undefined;
+    try {
+      const operator = operatorOf(req);
+      const { id } = parseInput(IncidentParams, req.params, "path");
+      const { expectedVersion } = parseInput(DismissBody, raw, "dismiss request");
+      return await dismissIncident(id, expectedVersion, operator);
+    } catch (err) {
+      await auditAttemptFailure(req, "incident.dismiss", null, err, { request: raw ?? null });
       throw err;
     }
   });

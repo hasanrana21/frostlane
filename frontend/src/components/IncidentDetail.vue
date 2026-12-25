@@ -137,12 +137,14 @@ const approve = (p: Plan) => {
 
 // ---- Manual override ----
 const ovZoneId = ref<number | null>(null);
-// Client-side hint only (the server validator decides): active truck, temperature fits,
-// enough free space for every at-risk pallet. Travel time vs deadline is checked on submit.
+// Client-side hint only (the server validator decides): active truck, same destination
+// (a standby truck takes over the route), temperature fits, enough free space for every
+// at-risk pallet. Travel time vs deadline is checked on submit.
 const zoneFits = (z: Zone) =>
   !!inc.value &&
   z.truckId !== inc.value.truckId &&
   (z.truckStatus === "ACTIVE" || z.truckStatus === "STANDBY") &&
+  (z.truckStatus === "STANDBY" || z.destinationHubId === inc.value.destinationHubId) &&
   z.tempMin >= inc.value.reqTempMin &&
   z.tempMax <= inc.value.reqTempMax &&
   z.free >= inc.value.pallets;
@@ -159,6 +161,22 @@ const override = () => {
       pallets: inc.value!.pallets, // the safety check only accepts moving all of them
     });
     return { kind: "ok", title: () => tr("Done. The cargo is rescued.", "হয়ে গেছে। মাল উদ্ধার হয়েছে।"), lines: [() => tr("Its place is now on the truck you chose.", "মালের জায়গা এখন আপনার বাছা ট্রাকে।")] };
+  });
+};
+
+// ---- No truck can help: the cargo went to a cold store ----
+const dismiss = () => {
+  const { version, pallets, truckCode } = inc.value!;
+  const sure = window.confirm(
+    tr(
+      `Was the cargo really taken to a cold store? ${palletWords(pallets)} will be taken off truck ${truckCode} and this emergency will be closed. This cannot be undone.`,
+      `মাল কি সত্যিই হিমাগারে নেওয়া হয়েছে? ${truckCode} ট্রাক থেকে ${palletWords(pallets)} বাদ যাবে আর এই জরুরি সমস্যা বন্ধ হবে। এটি আর ফেরানো যাবে না।`,
+    ),
+  );
+  if (!sure) return;
+  return run("dismiss", async () => {
+    await api.post(`/incidents/${props.incidentId}/dismiss`, { expectedVersion: version });
+    return { kind: "ok", title: () => tr("Closed. The cargo is in a cold store.", "বন্ধ হয়েছে। মাল হিমাগারে আছে।"), lines: [] };
   });
 };
 
@@ -270,14 +288,15 @@ const dualDemo = () =>
             </button>
           </div>
           <p class="text-xs text-slate-500">
-            {{ tr("Every plan, from anyone, goes through the same safety check: temperature, free space, arrival time. The careless AI gives bad advice on purpose, to show that it gets blocked.", "যে-ই পরিকল্পনা দিক, একই নিরাপত্তা যাচাই হয়: তাপমাত্রা, খালি জায়গা, পৌঁছানোর সময়। অসতর্ক AI ইচ্ছা করেই খারাপ পরামর্শ দেয়, যাতে দেখা যায় সেটি আটকে যায়।") }}
+            {{ tr("Every plan, from anyone, goes through the same safety check: destination, temperature, free space, delivery time. The careless AI gives bad advice on purpose, to show that it gets blocked.", "যে-ই পরিকল্পনা দিক, একই নিরাপত্তা যাচাই হয়: গন্তব্য, তাপমাত্রা, খালি জায়গা, পৌঁছানোর সময়। অসতর্ক AI ইচ্ছা করেই খারাপ পরামর্শ দেয়, যাতে দেখা যায় সেটি আটকে যায়।") }}
           </p>
         </div>
 
         <!-- Step 2 -->
         <div class="space-y-2" :class="closed ? 'border-t border-slate-100 pt-3' : ''">
           <h3 class="text-sm font-semibold text-slate-800">{{ closed ? tr("What was decided", "কী সিদ্ধান্ত হয়েছে") : tr("Step 2: check the plan and approve it", "ধাপ 2: পরিকল্পনা দেখে অনুমোদন দিন") }}</h3>
-          <p v-if="inc.plans.length === 0" class="text-sm text-slate-500">{{ tr("No plans yet. Do step 1 first.", "এখনো কোনো পরিকল্পনা নেই। আগে ধাপ 1 করুন।") }}</p>
+          <p v-if="inc.status === 'DISMISSED'" class="text-sm text-slate-700">{{ tr("The cargo was taken to a cold store. No rescue truck was sent.", "মাল হিমাগারে নেওয়া হয়েছে। উদ্ধারের ট্রাক পাঠানো হয়নি।") }}</p>
+          <p v-else-if="inc.plans.length === 0" class="text-sm text-slate-500">{{ tr("No plans yet. Do step 1 first.", "এখনো কোনো পরিকল্পনা নেই। আগে ধাপ 1 করুন।") }}</p>
           <p v-if="!hasOperator && !closed" class="rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-900">
             {{ tr("Write your name at the top of the page first, so the history shows who decided.", "আগে পেজের উপরে আপনার নাম লিখুন, যাতে ইতিহাসে দেখা যায় কে সিদ্ধান্ত নিয়েছেন।") }}
           </p>
@@ -354,16 +373,16 @@ const dualDemo = () =>
             <p :id="`ov-hint-${inc.id}`" class="text-xs text-slate-600">
               {{
                 tr(
-                  `All ${inc.pallets} pallets go to one truck. The safety check runs when you press the button; it also checks if the truck can get there in time.`,
-                  `${inc.pallets}টি প্যালেটই এক ট্রাকে যাবে। বোতাম চাপলে নিরাপত্তা যাচাই হবে; ট্রাক সময়মতো পৌঁছাবে কি না, সেটিও দেখা হবে।`,
+                  `All ${inc.pallets} pallets go to one truck. The safety check runs when you press the button; it also checks if the truck can deliver the cargo in time.`,
+                  `${inc.pallets}টি প্যালেটই এক ট্রাকে যাবে। বোতাম চাপলে নিরাপত্তা যাচাই হবে; ট্রাক সময়মতো মাল পৌঁছে দিতে পারবে কি না, সেটিও দেখা হবে।`,
                 )
               }}
             </p>
             <p v-if="fitting.length === 0" class="rounded-md bg-amber-50 p-2 text-xs text-amber-900">
               {{
                 tr(
-                  `No working truck has the right temperature and room for all ${inc.pallets} pallets right now.`,
-                  `এই মুহূর্তে সঠিক তাপমাত্রায় ${inc.pallets}টি প্যালেটের জায়গা আছে এমন সচল ট্রাক নেই।`,
+                  `No working truck to the same city has the right temperature and room for all ${inc.pallets} pallets right now.`,
+                  `এই মুহূর্তে একই গন্তব্যে যায় এবং সঠিক তাপমাত্রায় ${inc.pallets}টি প্যালেটের জায়গা আছে এমন সচল ট্রাক নেই।`,
                 )
               }}
             </p>
@@ -387,6 +406,15 @@ const dualDemo = () =>
             </div>
           </form>
         </details>
+
+        <!-- Close without a truck -->
+        <div v-if="!closed" class="space-y-1 border-t border-slate-100 pt-3">
+          <h3 class="text-sm font-semibold text-slate-800">{{ tr("Did the cargo go to a cold store instead?", "মাল কি হিমাগারে নেওয়া হয়েছে?") }}</h3>
+          <p class="text-xs text-slate-600">{{ tr("Use this only when no truck could help and the cargo is already safe there.", "শুধু তখনই চাপুন, যখন কোনো ট্রাক পাওয়া যায়নি আর মাল হিমাগারে পৌঁছে গেছে।") }}</p>
+          <button type="button" class="btn btn-secondary" :disabled="busy !== null || !hasOperator" @click="dismiss">
+            {{ busy === "dismiss" ? tr("Closing…", "বন্ধ হচ্ছে…") : tr("Close this emergency", "এই জরুরি সমস্যা বন্ধ করুন") }}
+          </button>
+        </div>
       </div>
     </AsyncState>
   </div>

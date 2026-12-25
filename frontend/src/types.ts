@@ -78,6 +78,7 @@ export type Incident = {
   reqTempMin: number;
   reqTempMax: number;
   shipmentStatus: string;
+  destinationHubId: number; // where the cargo has to go
   zoneId: number;
   zoneCode: string;
   truckId: number;

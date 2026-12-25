@@ -28,6 +28,7 @@ export type Zone = {
   truckCode: string;
   truckStatus: string;
   currentHubId: number | null;
+  minutesToArrival: number;
   originHubId: number;
   originCode: string;
   destinationHubId: number;

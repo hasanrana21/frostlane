@@ -72,11 +72,12 @@ export function ingestAlert(req: AlertRequest): Promise<AlertResult> {
     //    alerts foreign key took in step 1 of a parallel alert (that would deadlock).
     await tx.execute(sql`SELECT id FROM trucks WHERE id = ${req.truckId} FOR NO KEY UPDATE`);
 
-    // 4. Change the truck. Status only via conditional UPDATE (ACTIVE -> DEGRADED).
+    // 4. Change the truck. Status only via conditional UPDATE (ACTIVE or STANDBY ->
+    //    DEGRADED: a broken standby truck must not be used for a rescue either).
     if (req.type === "COOLING_FAILURE") {
       await tx.execute(sql`
         UPDATE trucks SET status = 'DEGRADED', updated_at = now()
-        WHERE id = ${req.truckId} AND status = 'ACTIVE'`);
+        WHERE id = ${req.truckId} AND status IN ('ACTIVE', 'STANDBY')`);
     } else {
       await tx.execute(sql`
         UPDATE trucks SET eta_at = eta_at + make_interval(mins => ${req.delayMinutes}), updated_at = now()
@@ -86,6 +87,7 @@ export function ingestAlert(req: AlertRequest): Promise<AlertResult> {
     // 5. Read allocations AFTER the locks (new statement = fresh snapshot in READ COMMITTED).
     //    COOLING_FAILURE: every active allocation is at risk.
     //    DELAY: only those whose shipment would spoil before the new ETA.
+    //    The spoilage clock starts at the booking and never restarts.
     const truck = (
       await tx.execute<{ status: string; eta_at: string }>(sql`
         SELECT status, eta_at FROM trucks WHERE id = ${req.truckId}`)
@@ -100,22 +102,21 @@ export function ingestAlert(req: AlertRequest): Promise<AlertResult> {
       WHERE z.truck_id = ${req.truckId}
         AND a.status = 'ACTIVE'
         AND (${req.type} = 'COOLING_FAILURE'
-             OR t.eta_at > now() + make_interval(mins => s.spoilage_window_minutes))
+             OR t.eta_at > s.created_at + make_interval(mins => s.spoilage_window_minutes))
       ORDER BY a.id`);
     const allocationIds = affected.rows.map((r) => r.allocation_id);
 
     // 6. One incident per allocation. The partial unique index
     //    incidents_one_active_per_allocation turns a second one into a no-op, so a flood of
     //    alerts with different eventIds still leaves one not-closed incident per allocation.
-    //    Spoilage deadline = alert time + shipment window, all on the DB clock.
+    //    Spoilage deadline = booking time + shipment window, all on the DB clock.
     let createdIncidentIds: number[] = [];
     if (allocationIds.length > 0) {
       const created = await tx.execute<{ id: number }>(sql`
         INSERT INTO incidents (alert_id, allocation_id, deadline_at)
-        SELECT ${alertId}, a.id, al.received_at + make_interval(mins => s.spoilage_window_minutes)
+        SELECT ${alertId}, a.id, s.created_at + make_interval(mins => s.spoilage_window_minutes)
         FROM allocations a
         JOIN shipments s ON s.id = a.shipment_id
-        JOIN alerts al ON al.id = ${alertId}
         WHERE a.id IN (${sql.join(allocationIds.map((i) => sql`${i}`), sql`, `)})
         ORDER BY a.id
         ON CONFLICT (allocation_id) WHERE status NOT IN ('RESOLVED', 'DISMISSED') DO NOTHING

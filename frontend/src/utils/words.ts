@@ -34,6 +34,7 @@ const STATUS: Words = {
   BOOKED: ["Booked", "বুক করা"],
   AT_RISK: ["At risk", "ঝুঁকিতে"],
   RESCUED: ["Rescued", "উদ্ধার হয়েছে"],
+  CANCELLED: ["Taken off the truck", "ট্রাক থেকে নামানো হয়েছে"],
   // history
   SUCCESS: ["Done", "সম্পন্ন"],
   FAILED: ["Refused", "নেওয়া হয়নি"],
@@ -51,10 +52,18 @@ const REASONS: Words = {
   ],
   INSUFFICIENT_CAPACITY: ["Not enough free space on this truck.", "এই ট্রাকে যথেষ্ট খালি জায়গা নেই।"],
   DEADLINE_MISSED: [
-    "Too far away: the cargo would spoil before this truck arrives.",
-    "অনেক দূরে: এই ট্রাক পৌঁছানোর আগেই মাল নষ্ট হবে।",
+    "Too slow: the cargo would spoil before this truck can deliver it.",
+    "দেরি হবে: এই ট্রাক গন্তব্যে পৌঁছানোর আগেই মাল নষ্ট হবে।",
+  ],
+  WRONG_DESTINATION: [
+    "Wrong direction: this truck does not go to the cargo's destination.",
+    "ভুল গন্তব্য: মাল যেখানে যাবে, এই ট্রাক সেখানে যায় না।",
   ],
   TRUCK_INACTIVE: ["This truck is not working.", "এই ট্রাক সচল নেই।"],
+  OWN_CARGO_LATE: [
+    "This truck already carries cargo that would spoil because of the detour.",
+    "এই ট্রাকে আগে থেকে মাল আছে, ঘুরে গেলে সেই মাল নষ্ট হবে।",
+  ],
   UNKNOWN_ZONE: ["This truck does not exist.", "এমন কোনো ট্রাক নেই।"],
   PALLET_COUNT_MISMATCH: ["Wrong number of pallets.", "প্যালেটের সংখ্যা মেলে না।"],
 };
@@ -174,6 +183,7 @@ const ACTIONS: Words = {
   "rescue_plan.override": ["Choose a rescue truck by hand", "নিজে উদ্ধারের ট্রাক বাছাই"],
   "incident.plan_proposed": ["Emergency is waiting for approval", "জরুরি সমস্যা অনুমোদনের অপেক্ষায়"],
   "incident.escalate": ["No safe truck was found", "নিরাপদ ট্রাক পাওয়া যায়নি"],
+  "incident.dismiss": ["Emergency closed, cargo taken to a cold store", "জরুরি সমস্যা বন্ধ, মাল হিমাগারে নেওয়া হয়েছে"],
   "truck.depart": ["Truck left", "ট্রাক রওনা হয়েছে"],
   "demo.reset": ["Demo data was reset", "ডেমো নতুন করে শুরু হয়েছে"],
 };
