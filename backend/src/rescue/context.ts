@@ -55,12 +55,23 @@ export async function loadRescueContext(
       temp_min: number;
       temp_max: number;
       free: number;
+      own_cargo_minutes: number | null;
     }>(sql`
       SELECT t.id AS truck_id, t.code AS truck_code, t.status,
              COALESCE(t.current_hub_id, t.origin_hub_id) AS hub_id, t.destination_hub_id,
              z.id AS zone_id, z.code, z.kind, z.temp_min, z.temp_max,
-             z.capacity_pallets - z.reserved_pallets AS free
-      FROM trucks t JOIN truck_zones z ON z.truck_id = t.id
+             z.capacity_pallets - z.reserved_pallets AS free, own.minutes AS own_cargo_minutes
+      FROM trucks t
+      JOIN truck_zones z ON z.truck_id = t.id
+      LEFT JOIN (
+        SELECT oz.truck_id,
+               FLOOR(EXTRACT(EPOCH FROM (MIN(s.created_at + make_interval(mins => s.spoilage_window_minutes)) - now())) / 60)::int AS minutes
+        FROM allocations a
+        JOIN truck_zones oz ON oz.id = a.truck_zone_id
+        JOIN shipments s ON s.id = a.shipment_id
+        WHERE a.status = 'ACTIVE'
+        GROUP BY oz.truck_id
+      ) own ON own.truck_id = t.id
       ORDER BY t.id, z.id`)
   ).rows;
 
@@ -68,7 +79,10 @@ export async function loadRescueContext(
   for (const r of zoneRows) {
     let t = fleet.get(r.truck_id);
     if (!t) {
-      t = { truckId: r.truck_id, truckCode: r.truck_code, status: r.status, hubId: r.hub_id, destinationHubId: r.destination_hub_id, zones: [] };
+      t = {
+        truckId: r.truck_id, truckCode: r.truck_code, status: r.status, hubId: r.hub_id,
+        destinationHubId: r.destination_hub_id, ownCargoMinutesLeft: r.own_cargo_minutes, zones: [],
+      };
       fleet.set(r.truck_id, t);
     }
     t.zones.push({

@@ -107,7 +107,7 @@ describe("a truck leaves its hub", () => {
     const after = (await truck("T-B-RESCUE")).zones[0]!;
     expect(after.currentHubId).toBeNull();
     expect(after.destinationCode).toBe("DHK"); // where the vaccines have to go
-    // Arrives as promised by the validator: 15 transfer + 240 to Dhaka, inside the 300 min window.
+    // Arrives as promised by the validator: 15 transfer + 240 to Dhaka, inside the 480 min window.
     expect(after.minutesToArrival).toBeGreaterThanOrEqual(253);
     expect(after.minutesToArrival).toBeLessThanOrEqual(255);
   });
@@ -160,6 +160,31 @@ describe("rescue when no single normal truck fits", () => {
     // 120 to Dhaka + 15 transfer + 120 back.
     expect(after.minutesToArrival).toBeGreaterThanOrEqual(253);
     expect(after.minutesToArrival).toBeLessThanOrEqual(255);
+  });
+
+  it("a standby truck whose cooling failed is not used", async () => {
+    await book({ originHubId: hub.SYL, destinationHubId: hub.DHK, pallets: 10 }); // T-B-RESCUE full
+    const id = await breakTruck("T-B-SICK");
+    expect((await propose(id)).incidentStatus).toBe("PLAN_PROPOSED"); // on the standby truck
+    await breakTruck("T-STANDBY-SYL");
+    expect((await truck("T-STANDBY-SYL")).status).toBe("DEGRADED");
+    const late = await approveFirst(id); // the plan was made before it broke
+    expect(late.body.error).toBe("PLAN_STALE");
+    expect(late.body.details.reasons).toEqual(["TRUCK_INACTIVE"]);
+    expect((await propose(id)).plans).toEqual([]);
+  });
+
+  it("a truck is not sent on a detour that spoils its own cargo", async () => {
+    // T-212 arrives in 300 min, its own cargo stays good for 310.
+    const own = await book({ originHubId: hub.BAR, destinationHubId: hub.DHK, pallets: 2, spoilageWindowMinutes: 310 });
+    expect(own.status).toBe(201);
+    await book({ originHubId: hub.KHL, destinationHubId: hub.DHK, pallets: 6 }); // on T-C-RESCUE-1
+    const id = await breakTruck("T-C-RESCUE-1");
+    const zone = (await truck("T-212")).zones[0]!; // BAR -> DHK: 180 + 15 + 270 = 465 min
+    const o = await api("POST", `/incidents/${id}/override`, { expectedVersion: 1, targetTruckZoneId: zone.zoneId, pallets: 6 }, OP);
+    expect(o.status).toBe(422);
+    expect(o.body.details.reasons).toEqual(["OWN_CARGO_LATE"]);
+    expect((await truck("T-212")).zones[0]).toMatchObject({ reserved: 2, currentHubId: zone.originHubId });
   });
 
   it("every hub has a standby truck", async () => {

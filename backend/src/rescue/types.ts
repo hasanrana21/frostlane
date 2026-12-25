@@ -26,6 +26,7 @@ export type RescueContext = {
     status: string;
     hubId: number;
     destinationHubId: number;
+    ownCargoMinutesLeft: number | null; // until the first shipment already on board spoils; null = empty
     zones: Array<{
       zoneId: number;
       code: string;
@@ -62,6 +63,10 @@ export function deliveryMinutes(ctx: RescueContext, fromHubId: number): number |
 export const goesToDestination = (ctx: RescueContext, truck: { status: string; destinationHubId: number }): boolean =>
   truck.status === "STANDBY" || truck.destinationHubId === ctx.distressed.destinationHubId;
 
+/** Taking the detour must not spoil what the truck already carries. */
+export const keepsOwnCargoSafe = (truck: { ownCargoMinutesLeft: number | null }, delivery: number): boolean =>
+  truck.ownCargoMinutesLeft === null || delivery <= truck.ownCargoMinutesLeft;
+
 /** Temperature rule (CLAUDE.md): the zone range must sit inside the required range. */
 export function tempFits(zone: { tempMin: number; tempMax: number }, reqMin: number, reqMax: number): boolean {
   return zone.tempMin >= reqMin && zone.tempMax <= reqMax;
@@ -95,6 +100,7 @@ export const REASON_CODES = [
   "DEADLINE_MISSED",
   "TRUCK_INACTIVE",
   "WRONG_DESTINATION", // the rescue truck does not go where the cargo has to go
+  "OWN_CARGO_LATE", // the detour would spoil cargo that is already on the rescue truck
   // Two extra safety codes, so a hallucinated plan can never pass silently:
   "UNKNOWN_ZONE", // zone id does not exist or is not on the named truck
   "PALLET_COUNT_MISMATCH", // plan does not move exactly the at-risk pallets

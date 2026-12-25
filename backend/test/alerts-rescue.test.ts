@@ -61,6 +61,18 @@ describe("POST /alerts", () => {
     expect(long.body.truckStatus).toBe("ACTIVE");
   });
 
+  it("the spoilage clock starts at the booking and does not restart when the rescue truck breaks too", async () => {
+    const id = await scenarioBIncident();
+    await api("POST", `/incidents/${id}/propose?planner=local`);
+    const first = (await api("GET", `/incidents/${id}`)).body;
+    const ok = await api("POST", `/incidents/${id}/plans/${first.plans[0].id}/approve`, { expectedVersion: first.version }, { "x-operator-id": "tester" });
+    expect(ok.status).toBe(200);
+    const again = (await coolingFailure((await truck("T-B-RESCUE")).id)).body.createdIncidentIds[0];
+    const second = (await api("GET", `/incidents/${again}`)).body;
+    expect(second.shipmentRef).toBe(first.shipmentRef);
+    expect(second.deadlineAt).toBe(first.deadlineAt);
+  });
+
   it("1. duplicate eventId sent 10x in parallel -> one alert, one incident", async () => {
     const sick = await truck("T-B-SICK");
     const results = await Promise.all(Array.from({ length: 10 }, () => coolingFailure(sick.id, "dup-evt-1")));
@@ -217,7 +229,7 @@ describe("rescue planning", () => {
 
   it("7. no feasible rescue -> incident ESCALATED", async () => {
     // Fill T-B-RESCUE, the only chilled truck close enough: every other one needs 4 h or
-    // more just to reach Sylhet, then 4 h to Dhaka, and the cargo has 5 h left.
+    // more just to reach Sylhet, then 4 h to Dhaka, and the cargo has 8 h left.
     await book({ originHubId: hub.SYL, destinationHubId: hub.DHK, pallets: 10 });
     // It breaks too, and its cargo takes the whole standby truck at Sylhet.
     const first = (await coolingFailure((await truck("T-B-RESCUE")).id)).body.createdIncidentIds[0];

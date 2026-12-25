@@ -167,11 +167,11 @@ const TRUCKS: TruckSeed[] = [
   },
   // ---- Scenario B (rescue), all around Sylhet (SYL) ----
   // Distressed truck: in transit out of SYL, carries one chilled shipment (seeded below).
-  // Send it a COOLING_FAILURE alert to start the scenario. The ETA (4 h) is inside the cargo's
-  // 5 h spoilage window, so only a delay of more than 1 h puts the cargo at risk.
+  // Send it a COOLING_FAILURE alert to start the scenario. The ETA (7 h) is inside the cargo's
+  // 8 h spoilage window, so only a delay of more than 1 h puts the cargo at risk.
   {
     code: "T-B-SICK", status: "ACTIVE", origin: "SYL", destination: "DHK", atOrigin: false,
-    etaInterval: "4 hours",
+    etaInterval: "7 hours",
     zones: [{ ...CHILLED, code: "Z1", capacity: 8 }],
   },
   // Nearby rescuer: same hub and destination, compatible chilled zone, plenty of free pallets.
@@ -231,7 +231,9 @@ type ShipmentSeed = {
 const SHIPMENTS: ShipmentSeed[] = [
   {
     partnerId: "scenario-b", shipmentRef: "B-VACCINE-1", truck: "T-B-SICK", zone: "Z1",
-    pallets: 4, reqTempMin: 2, reqTempMax: 8, spoilageWindowMinutes: 300, // rescue from SYL: 15 + 240 min
+    pallets: 4, reqTempMin: 2, reqTempMax: 8, // Rescue from SYL takes 15 + 240 min; the clock runs from the seed / reset, so leave time to
+    // try the demo. Below 495, or trucks from Dhaka and Cumilla could rescue it too.
+    spoilageWindowMinutes: 480,
     origin: "SYL", destination: "DHK",
   },
   {
@@ -395,7 +397,7 @@ async function seedScenarioCIncident(
     ON CONFLICT (event_id) DO NOTHING
     RETURNING id`);
   if (alert.rows.length === 0) return;
-  // Deadline relative to the DB clock: alert time + spoilage window.
+  // Deadline = booking time + spoilage window; alert and booking are seeded at the same now().
   const inc = await tx.execute<{ id: number }>(sql`
     INSERT INTO incidents (alert_id, allocation_id, status, version, deadline_at)
     SELECT ${alert.rows[0]!.id}, ${allocationId}, 'PLAN_PROPOSED', 2,

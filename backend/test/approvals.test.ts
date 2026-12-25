@@ -194,6 +194,67 @@ describe("approve / override", () => {
     expect(inv.ok, JSON.stringify(inv)).toBe(true);
   });
 
+  it("dismiss: cargo went to a cold store -> closed, space freed, and new alerts do not reopen it", async () => {
+    const c = await scenarioC();
+    const dismiss = (version: number) =>
+      api("POST", `/incidents/${c.id}/dismiss`, { expectedVersion: version }, { "x-operator-id": "hana" });
+    expect((await dismiss(c.version - 1)).body.error).toBe("REJECTED_CONFLICT");
+    const r = await dismiss(c.version);
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    expect((await dismiss(r.body.incidentVersion)).status).toBe(409); // already closed
+
+    const after = await incident(c.id);
+    expect(after).toMatchObject({ status: "DISMISSED", shipmentStatus: "CANCELLED", allocationStatus: "RELEASED" });
+    expect(after.plans.every((p: any) => p.status === "SUPERSEDED")).toBe(true);
+    expect((await truck("T-C-SICK")).zones[0]!.reserved).toBe(0);
+    const alert = await api("POST", "/alerts", { eventId: `again-${Math.random()}`, truckId: c.sick.id, type: "COOLING_FAILURE" });
+    expect(alert.body.createdIncidentIds).toEqual([]);
+
+    const rows = (await auditOf(c.id)).filter((x) => x.action === "incident.dismiss").map((x) => x.outcome);
+    expect(rows).toEqual(["REJECTED_CONFLICT", "SUCCESS", "REJECTED_CONFLICT"]);
+    expect((await invariants()).ok).toBe(true);
+  });
+
+  it("dismiss against approve at the same moment, 10 rounds -> exactly one wins", async () => {
+    for (let round = 0; round < 10; round++) {
+      if (round > 0) await reset();
+      const c = await scenarioC();
+      const rs = await Promise.all([
+        approve(c.id, c.planA.id, c.version, "alice"),
+        api("POST", `/incidents/${c.id}/dismiss`, { expectedVersion: c.version }, { "x-operator-id": "bob" }),
+      ]);
+      expect(rs.map((r) => r.status).sort()).toEqual([200, 409]);
+      const inv = await invariants();
+      expect(inv.ok, JSON.stringify(inv)).toBe(true);
+    }
+  });
+
+  it("dismiss both parts of a split shipment, one after the other and at once", async () => {
+    for (const parallel of [false, true]) {
+      await reset();
+      const b = await api("POST", "/bookings", {
+        partnerId: "acme", shipmentRef: "split-1", pallets: 20, ...CHILLED, spoilageWindowMinutes: 600,
+        originHubId: hub.DHK, destinationHubId: hub.CTG,
+      });
+      expect(b.body.allocations).toHaveLength(2);
+      const ids: number[] = [];
+      for (const a of b.body.allocations) {
+        const r = await api("POST", "/alerts", { eventId: `split-${Math.random()}`, truckId: a.truckId, type: "COOLING_FAILURE" });
+        ids.push(...r.body.createdIncidentIds);
+      }
+      const close = (id: number) => api("POST", `/incidents/${id}/dismiss`, { expectedVersion: 1 }, { "x-operator-id": "ivy" });
+      if (parallel) await Promise.all(ids.map(close));
+      else {
+        await close(ids[0]!);
+        expect((await incident(ids[0]!)).shipmentStatus).toBe("AT_RISK"); // the other part is still on a truck
+        expect((await invariants()).ok).toBe(true);
+        await close(ids[1]!);
+      }
+      expect((await incident(ids[0]!)).shipmentStatus).toBe("CANCELLED");
+      expect((await invariants()).ok).toBe(true);
+    }
+  });
+
   it("7. same Idempotency-Key replay on approve -> same response, no second effect", async () => {
     const c = await scenarioC();
     const first = await approve(c.id, c.planB.id, c.version, "gina", "approve-key-7");

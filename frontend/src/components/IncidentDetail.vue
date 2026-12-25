@@ -164,6 +164,22 @@ const override = () => {
   });
 };
 
+// ---- No truck can help: the cargo went to a cold store ----
+const dismiss = () => {
+  const { version, pallets, truckCode } = inc.value!;
+  const sure = window.confirm(
+    tr(
+      `Was the cargo really taken to a cold store? ${palletWords(pallets)} will be taken off truck ${truckCode} and this emergency will be closed. This cannot be undone.`,
+      `মাল কি সত্যিই হিমাগারে নেওয়া হয়েছে? ${truckCode} ট্রাক থেকে ${palletWords(pallets)} বাদ যাবে আর এই জরুরি সমস্যা বন্ধ হবে। এটি আর ফেরানো যাবে না।`,
+    ),
+  );
+  if (!sure) return;
+  return run("dismiss", async () => {
+    await api.post(`/incidents/${props.incidentId}/dismiss`, { expectedVersion: version });
+    return { kind: "ok", title: () => tr("Closed. The cargo is in a cold store.", "বন্ধ হয়েছে। মাল হিমাগারে আছে।"), lines: [] };
+  });
+};
+
 // ---- Two managers at once ----
 const dual = ref<DualApproveResult | null>(null);
 const dualDemo = () =>
@@ -279,7 +295,8 @@ const dualDemo = () =>
         <!-- Step 2 -->
         <div class="space-y-2" :class="closed ? 'border-t border-slate-100 pt-3' : ''">
           <h3 class="text-sm font-semibold text-slate-800">{{ closed ? tr("What was decided", "কী সিদ্ধান্ত হয়েছে") : tr("Step 2: check the plan and approve it", "ধাপ 2: পরিকল্পনা দেখে অনুমোদন দিন") }}</h3>
-          <p v-if="inc.plans.length === 0" class="text-sm text-slate-500">{{ tr("No plans yet. Do step 1 first.", "এখনো কোনো পরিকল্পনা নেই। আগে ধাপ 1 করুন।") }}</p>
+          <p v-if="inc.status === 'DISMISSED'" class="text-sm text-slate-700">{{ tr("The cargo was taken to a cold store. No rescue truck was sent.", "মাল হিমাগারে নেওয়া হয়েছে। উদ্ধারের ট্রাক পাঠানো হয়নি।") }}</p>
+          <p v-else-if="inc.plans.length === 0" class="text-sm text-slate-500">{{ tr("No plans yet. Do step 1 first.", "এখনো কোনো পরিকল্পনা নেই। আগে ধাপ 1 করুন।") }}</p>
           <p v-if="!hasOperator && !closed" class="rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-900">
             {{ tr("Write your name at the top of the page first, so the history shows who decided.", "আগে পেজের উপরে আপনার নাম লিখুন, যাতে ইতিহাসে দেখা যায় কে সিদ্ধান্ত নিয়েছেন।") }}
           </p>
@@ -389,6 +406,15 @@ const dualDemo = () =>
             </div>
           </form>
         </details>
+
+        <!-- Close without a truck -->
+        <div v-if="!closed" class="space-y-1 border-t border-slate-100 pt-3">
+          <h3 class="text-sm font-semibold text-slate-800">{{ tr("Did the cargo go to a cold store instead?", "মাল কি হিমাগারে নেওয়া হয়েছে?") }}</h3>
+          <p class="text-xs text-slate-600">{{ tr("Use this only when no truck could help and the cargo is already safe there.", "শুধু তখনই চাপুন, যখন কোনো ট্রাক পাওয়া যায়নি আর মাল হিমাগারে পৌঁছে গেছে।") }}</p>
+          <button type="button" class="btn btn-secondary" :disabled="busy !== null || !hasOperator" @click="dismiss">
+            {{ busy === "dismiss" ? tr("Closing…", "বন্ধ হচ্ছে…") : tr("Close this emergency", "এই জরুরি সমস্যা বন্ধ করুন") }}
+          </button>
+        </div>
       </div>
     </AsyncState>
   </div>

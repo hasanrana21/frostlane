@@ -2,6 +2,7 @@ import {
   canRescue,
   deliveryMinutes,
   goesToDestination,
+  keepsOwnCargoSafe,
   tempFits,
   type PlanProposal,
   type ReasonCode,
@@ -22,6 +23,7 @@ import {
  *   WRONG_DESTINATION      an ACTIVE rescue truck goes to another hub than the cargo
  *   DEADLINE_MISSED        travel(rescue hub -> distressed hub) + 15 min transfer
  *                          + travel(distressed hub -> cargo destination) > minutes remaining
+ *   OWN_CARGO_LATE         the detour takes longer than cargo already on that truck stays good
  * and the whole plan:
  *   PALLET_COUNT_MISMATCH  total moved pallets != pallets of the at-risk allocation
  */
@@ -75,6 +77,13 @@ export function validatePlan(plan: PlanProposal, ctx: RescueContext): Validation
         delivery === null
           ? `no route from hub ${truck.hubId} via hub ${distressed.hubId} to hub ${distressed.destinationHubId}`
           : `delivery takes ${delivery} min, only ${ctx.minutesRemaining} min left`,
+        i,
+      );
+    }
+    if (delivery !== null && !keepsOwnCargoSafe(truck, delivery)) {
+      add(
+        "OWN_CARGO_LATE",
+        `truck ${truck.truckCode} would arrive in ${delivery} min, its own cargo spoils in ${truck.ownCargoMinutesLeft} min`,
         i,
       );
     }

@@ -22,14 +22,16 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
           GROUP BY z.id
           HAVING z.reserved_pallets <> COALESCE(SUM(a.pallets) FILTER (WHERE a.status = 'ACTIVE'), 0)
           ORDER BY z.id`);
+        // (c) every pallet is on a truck, or left the network when its incident was dismissed.
+        const accounted = sql`COALESCE(SUM(a.pallets) FILTER (WHERE a.status = 'ACTIVE' OR EXISTS (
+            SELECT 1 FROM incidents i WHERE i.allocation_id = a.id AND i.status = 'DISMISSED')), 0)::int`;
         const c = await tx.execute(sql`
-          SELECT s.id AS shipment_id, s.pallets,
-                 COALESCE(SUM(a.pallets) FILTER (WHERE a.status = 'ACTIVE'), 0)::int AS allocated
+          SELECT s.id AS shipment_id, s.pallets, ${accounted} AS allocated
           FROM shipments s
           LEFT JOIN allocations a ON a.shipment_id = s.id
           WHERE s.status IN ('BOOKED', 'AT_RISK', 'RESCUED')
           GROUP BY s.id
-          HAVING s.pallets <> COALESCE(SUM(a.pallets) FILTER (WHERE a.status = 'ACTIVE'), 0)
+          HAVING s.pallets <> ${accounted}
           ORDER BY s.id`);
         // (d) every active allocation on a DEGRADED truck has an incident.
         const d = await tx.execute(sql`

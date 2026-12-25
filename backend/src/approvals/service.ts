@@ -6,7 +6,7 @@ import { auditInTx, auditSuccess } from "../audit.js";
 import { loadRescueContext } from "../rescue/context.js";
 import { PlanProposal, TRANSFER_MINUTES, type ValidationResult } from "../rescue/types.js";
 import { validatePlan } from "../rescue/validator.js";
-import { APPROVE_FROM, OVERRIDE_FROM, type IncidentStatus } from "../incidents/state.js";
+import { APPROVE_FROM, DISMISS_FROM, OVERRIDE_FROM, type IncidentStatus } from "../incidents/state.js";
 import { auditDepart, idList } from "../trucks/service.js";
 import { approveHash, type OverrideBody } from "./schema.js";
 
@@ -152,6 +152,23 @@ async function revalidate(tx: Tx, incidentId: number, moves: unknown): Promise<{
   return { plan: parsed.data, v: validatePlan(parsed.data, fresh.ctx) };
 }
 
+/** Take the at-risk pallets off the broken truck: allocation RELEASED, zone space freed. */
+async function releaseAtRisk(tx: Tx, incident: LockedIncident, sourceZoneId: number) {
+  const released = (
+    await tx.execute<{ shipment_id: number; pallets: number; truck_zone_id: number }>(sql`
+      UPDATE allocations SET status = 'RELEASED', released_at = now()
+      WHERE id = ${incident.allocationId} AND status = 'ACTIVE'
+      RETURNING shipment_id, pallets, truck_zone_id`)
+  ).rows[0];
+  if (!released || released.truck_zone_id !== sourceZoneId) {
+    throw await conflict(tx, incident.id, "At-risk allocation is no longer active");
+  }
+  await tx.execute(sql`
+    UPDATE truck_zones SET reserved_pallets = reserved_pallets - ${released.pallets}, updated_at = now()
+    WHERE id = ${released.truck_zone_id}`);
+  return released;
+}
+
 // ---------- the shared approve logic ----------
 
 /**
@@ -194,18 +211,7 @@ async function commitPlan(
   const newVersion = claimed.rows[0]!.version;
 
   // 4. Move the pallets: release the at-risk allocation, then reserve on the rescue zone(s).
-  const released = (
-    await tx.execute<{ shipment_id: number; pallets: number; truck_zone_id: number }>(sql`
-      UPDATE allocations SET status = 'RELEASED', released_at = now()
-      WHERE id = ${incident.allocationId} AND status = 'ACTIVE'
-      RETURNING shipment_id, pallets, truck_zone_id`)
-  ).rows[0];
-  if (!released || released.truck_zone_id !== args.sourceZoneId) {
-    throw await conflict(tx, incident.id, "At-risk allocation is no longer active");
-  }
-  await tx.execute(sql`
-    UPDATE truck_zones SET reserved_pallets = reserved_pallets - ${released.pallets}, updated_at = now()
-    WHERE id = ${released.truck_zone_id}`);
+  const released = await releaseAtRisk(tx, incident, args.sourceZoneId);
 
   const newAllocations: RescueResponse["newAllocations"] = [];
   for (const m of parsed.moves) {
@@ -456,4 +462,57 @@ export function overridePlan(incidentId: number, req: OverrideBody, operator: st
       return { kind: "approved", status: 200, body };
     }),
   );
+}
+
+// ---------- POST /incidents/:id/dismiss ----------
+
+/**
+ * No truck can help and the cargo was taken to a cold store: close the emergency by hand.
+ * The pallets leave the network, so their space is freed; otherwise the next alert of the
+ * broken truck would open the same emergency again. Same locks and version check as approve,
+ * so a dismiss and an approve of one incident can never both win.
+ */
+export function dismissIncident(incidentId: number, expectedVersion: number, operator: string) {
+  return runTx(async (tx) => {
+    const { incident, sourceZoneId } = await lockForRescue(tx, incidentId, []);
+    await checkVersion(tx, incident, expectedVersion, DISMISS_FROM);
+
+    const closed = await tx.execute<{ version: number }>(sql`
+      UPDATE incidents
+      SET status = 'DISMISSED', version = version + 1, closed_at = now(), updated_at = now()
+      WHERE id = ${incidentId} AND version = ${expectedVersion} AND status = ${incident.status}
+      RETURNING version`);
+    if (closed.rows.length !== 1) throw await conflict(tx, incidentId, "Incident was changed by someone else");
+
+    const released = await releaseAtRisk(tx, incident, sourceZoneId);
+    await tx.execute(sql`
+      UPDATE rescue_plans
+      SET status = 'SUPERSEDED', version = version + 1, decided_by = ${actorOf(operator)}, decided_at = now(), updated_at = now()
+      WHERE incident_id = ${incidentId} AND status = 'PROPOSED'`);
+
+    // Lock the shipment first: two parts of one split shipment may be closed at the same time,
+    // and the second one has to see that nothing is left on any truck.
+    await tx.execute(sql`SELECT id FROM shipments WHERE id = ${released.shipment_id} FOR NO KEY UPDATE`);
+    await tx.execute(sql`
+      UPDATE shipments SET status = 'CANCELLED', updated_at = now()
+      WHERE id = ${released.shipment_id} AND status IN ('AT_RISK', 'RESCUED')
+        AND NOT EXISTS (SELECT 1 FROM allocations a WHERE a.shipment_id = ${released.shipment_id} AND a.status = 'ACTIVE')`);
+
+    const body = {
+      incidentId,
+      incidentStatus: "DISMISSED" as const,
+      incidentVersion: closed.rows[0]!.version,
+      shipmentId: released.shipment_id,
+      pallets: released.pallets,
+      dismissedBy: operator,
+    };
+    await auditSuccess(tx, {
+      actor: actorOf(operator),
+      action: "incident.dismiss",
+      entityType: "incident",
+      entityId: String(incidentId),
+      details: { ...body, operatorId: operator, from: incident.status, releasedAllocationId: incident.allocationId },
+    });
+    return body;
+  });
 }
