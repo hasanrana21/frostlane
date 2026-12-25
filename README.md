@@ -1,35 +1,64 @@
-# Frostlane
+<div align="center">
 
-**Cold-chain pallet booking and emergency re-allocation (prototype).** Frostlane lets pharma, seafood and food suppliers book individual temperature-controlled pallet places on refrigerated trucks, instead of renting whole trucks. When a truck loses its cooling or runs late, it finds other trucks that can still deliver the cargo in time, checks every suggestion with fixed rules, and lets a person approve the rescue. The focus is the core logic: no overselling, no half-booked shipments, no double bookings from retries, no unsafe rescue plans, and no double dispatch when two managers decide at once.
+# ❄️ Frostlane
 
-Stack: TypeScript everywhere. Fastify, Zod, Drizzle ORM and PostgreSQL in the backend; Vue 3, Vite and Tailwind CSS in the console.
+**Cold cargo gets a place. If its truck breaks down, it gets a rescue.**
 
-- [Run it](#run-it)
-- [Try it in 5 minutes](#try-it-in-5-minutes)
-- [Architecture](#architecture)
-- [Key design decisions and trade-offs](#key-design-decisions-and-trade-offs)
-- [An honest note on the "AI"](#an-honest-note-on-the-ai)
-- [Assumptions](#assumptions)
-- [API summary](#api-summary)
-- [Tests](#tests)
-- [Known limitations](#known-limitations)
-- [What I would change at larger scale](#what-i-would-change-at-larger-scale)
-- [AI usage](#ai-usage)
+[Start it](#-start-it) · [See it work](#-see-it-work-in-5-minutes) · [How it works](#-how-it-works) · [For engineers](#-for-engineers) · [Limits](#-known-limitations)
 
-## Run it
+</div>
 
-You need Docker with Compose. Nothing else: no `.env` file and no manual setup.
+---
+
+## 📦 The story of four pallets
+
+Four pallets of vaccine are on a refrigerated truck from Sylhet to Dhaka. They must stay between 2 and 8 °C. On the way, the cooling stops. **The vaccine has a few hours left.**
+
+Someone now has to find another truck that is cold enough, has room, goes to Dhaka and can get there in time. By phone, that takes too long. A wrong guess ruins the vaccine.
+
+Frostlane does the searching and the checking. A person makes the decision.
+
+```mermaid
+flowchart LR
+    A["📦 Book<br/>pallet places"] --> B["🚚 Truck<br/>on the road"]
+    B --> C["🌡️ Cooling<br/>fails"]
+    C --> D["🔎 Frostlane finds<br/>a safe truck"]
+    D --> E["👤 A person<br/>approves"]
+    E --> F["✅ Cargo moves<br/>to the new truck"]
+```
+
+**In one paragraph:** Frostlane is a working prototype for companies that ship vaccines, seafood and fresh food. Instead of renting a whole refrigerated truck, they book only the pallet places they need. When a truck loses its cooling or runs late, Frostlane suggests a rescue that has passed fixed safety checks, and a dispatcher approves it.
+
+## 🎯 Four problems, four promises
+
+| | What goes wrong today | What Frostlane promises |
+| :---: | --- | --- |
+| **1** | Hundreds of customers grab the last places at once. Trucks are overbooked, or half an order is left behind. | **A place is sold once.** An order is booked completely or not at all. |
+| **2** | A computer gets no quick answer and sends the same order again and again. | **One order, one booking,** no matter how often it is sent. |
+| **3** | A truck's cooling fails. Finding a new truck by hand is slow, and trusting an AI blindly is dangerous. | **Fast suggestions, checked by fixed rules.** Nothing moves until a person says yes. |
+| **4** | Two managers pick different rescue trucks in the same second. | **The first decision counts.** One truck is sent, and both attempts are recorded. |
+
+You can watch all four happen in the [five-minute tour](#-see-it-work-in-5-minutes).
+
+## 🚀 Start it
+
+You need [Docker](https://docs.docker.com/get-started/get-docker/) and nothing else. In the project folder, run:
 
 ```bash
 docker compose up --build
 ```
 
-| Open | What it is |
-| --- | --- |
-| http://localhost:8080 | Operations console |
-| http://localhost:3000/health | Backend health, answers `{"status":"ok"}` |
+Then open **http://localhost:8080**. The demo trucks and cargo are already there, and the page works in English and Bangla.
 
-On start, the backend applies the database migrations and then loads the demo data. All seeded times are relative to the database clock, so the demo does not expire.
+| Address | What it is |
+| --- | --- |
+| http://localhost:8080 | The console: the pages you click through |
+| http://localhost:3000/health | A quick check that the server is alive. It answers `{"status":"ok"}` |
+
+<details>
+<summary><b>Stopping it, port conflicts and old data</b></summary>
+
+<br/>
 
 Stop it and keep the data:
 
@@ -43,93 +72,129 @@ Stop it and delete the database too:
 docker compose down -v
 ```
 
-**Ports already in use?** Copy `.env.example` to `.env` and change `BACKEND_PORT` and `FRONTEND_PORT`.
+**A port is already in use?** Copy `.env.example` to `.env` and change `BACKEND_PORT` and `FRONTEND_PORT`. Without a conflict you do not need a `.env` file.
 
-**Database left over from an older version?** Press **Reset demo data** in the console. The startup seed only adds missing rows; it does not change existing trucks.
+**A database is left over from an older version?** Press **Reset demo data** in the console. The start-up only adds missing demo rows; it does not change existing trucks.
 
-## Try it in 5 minutes
+</details>
 
-Open http://localhost:8080. If the page is in Bangla, press **English** at the top right. Then open the **Problem demos** page. It has one card for each problem in the brief.
+## 👀 See it work in 5 minutes
 
-Each button first resets the demo data, so you can press them in any order. The buttons call the real API, and every ✔ is computed from the API's answers: a broken guarantee shows as ✘.
+Open http://localhost:8080 and go to the **Problem demos** page. If the page is in Bangla, press **English** at the top right first.
 
-### 1. Flash-surge overselling and split shipments
+There is one card for each problem. Each button starts with fresh demo data, so press them in any order. The results are not fixed texts: every ✔ is worked out from what the system really did, and a broken promise would show ✘.
 
-**Click:** **Run the rush** on card 1.
+### 1️⃣ Everyone books at once
 
-**What happens:** 50 customers book the last 10 places on truck `T-SURGE` at the same moment. Then two orders of 20 pallets, too big for any single truck on the route, are sent one after the other.
+> 👉 Press **Run the rush**
 
-**You should see:**
-- 10 booked, 40 told "full". The truck holds 10 pallets and has 10.
-- The first big order is shared by two trucks: 16 pallets on `T-102` and 4 on `T-101`.
-- The second big order does not fit, so none of it is booked.
+50 customers want the last 10 places on one truck, all at the same moment. Then two large orders of 20 pallets arrive.
 
-### 2. Duplicate webhooks and retry storms
+- ✔ 10 booked, 40 told "full". The truck is exactly full, never over.
+- ✔ The first large order fits on no single truck, so two trucks share it: 16 + 4 pallets.
+- ✔ The second large order does not fit, so none of it is booked. Nothing is left half-booked.
 
-**Click:** **Send the copies** on card 2.
+### 2️⃣ The same message, again and again
 
-**What happens:** one order arrives 20 times in parallel. Then a truck sensor sends the same alarm 20 times, followed by 20 new alarms about the same failure.
+> 👉 Press **Send the copies**
 
-**You should see:**
-- 1 booking made, 19 copies ignored.
-- 1 alarm accepted, 19 copies ignored.
-- After the 20 new alarms the team still sees 1 emergency, not 21.
+One order arrives 20 times. Then a truck's sensor repeats one alarm 20 times and sends 20 new ones about the same failure.
 
-### 3. Cooling failure and rescue
+- ✔ 1 booking made, 19 copies ignored.
+- ✔ 1 alarm accepted, 19 copies ignored.
+- ✔ The team sees 1 emergency, not 21.
 
-**Click:** **Break the cooling** on card 3. Read the result, then click **Approve and move the cargo to T-B-RESCUE**.
+### 3️⃣ The cooling fails
 
-**What happens:** truck `T-B-SICK` loses its cooling with 4 pallets of vaccine on board. A deliberately careless "AI" and the real planner both suggest rescue trucks.
+> 👉 Press **Break the cooling**, read the result, then press **Approve and move the cargo to T-B-RESCUE**
 
-**You should see:**
-- Both careless suggestions are blocked, each with a reason (wrong temperature; too slow).
-- The planner suggests `T-B-RESCUE`: right destination and temperature, enough space, delivers in time.
-- Nothing moves until you approve. After that, the 4 pallets have a place on `T-B-RESCUE`.
+This is the story from the top of the page. A deliberately careless "AI" gives advice first, then the real planner.
 
-The approval is recorded under the name at the top of the page. It is filled with a random nickname, which you can change.
+- ✔ Both careless ideas are blocked, each with a reason: wrong temperature, too slow.
+- ✔ The planner finds a safe truck: right destination, right temperature, enough space, in time.
+- ✔ Nothing moves until you approve. Then all 4 pallets have a place on the new truck.
 
-### 4. Two dispatchers deciding at once
+Your approval is saved under the name at the top of the page. A random nickname is filled in, and you can change it.
 
-**Click:** **Let both approve** on card 4, then **See the history**.
+### 4️⃣ Two managers, one second
 
-**What happens:** two managers, `ops-A` and `ops-B`, approve two different rescue plans for the same cargo in the same second.
+> 👉 Press **Let both approve**, then **See the history**
 
-**You should see:**
-- One of them gets the approval. The other is told that the decision was already made. Either one can win.
-- Exactly 1 rescue truck is sent.
-- The history has both attempts: one "Done" and one "Too late, already decided".
+Two managers, `ops-A` and `ops-B`, approve two different rescue trucks for the same cargo.
 
-### More to try
+- ✔ One gets the approval. The other is told it was already decided. Either one can win.
+- ✔ Exactly 1 rescue truck is sent.
+- ✔ The history shows both: one "Done", one "Too late, already decided".
 
-- **✔ System checks OK** at the top opens six live consistency checks, computed in SQL.
-- **Stress tests** runs the same situations with your own numbers.
-- **Trucks**, **Book**, **Emergencies** and **History** are the daily-work pages. In **Emergencies** you can report a failure on any truck, choose a rescue truck yourself, or close an emergency because the cargo went to a cold store.
+### Want to look around?
+
+| Page | What you can do there |
+| --- | --- |
+| **Trucks** | Search a route for free space, and see every truck and what it carries |
+| **Book** | Book space for your own shipment |
+| **Emergencies** | Report a broken truck, find a rescue, or choose a truck yourself |
+| **History** | See everything that was done or refused. Nobody can edit it |
+| **Stress tests** | Repeat the demos with your own numbers |
+
+The green **✔ System checks OK** at the top is live. It keeps checking six rules, such as "no truck is overbooked".
+
+## 💡 How it works
+
+You can follow this part without a technical background.
+
+**Booking is like buying cinema seats.** While your order is being checked, those places are held for a moment, so nobody else can take them. You get all the seats you asked for, or none.
+
+**Every order carries a ticket number.** If the same number arrives again, Frostlane hands back the first answer instead of booking again.
+
+**The planner advises, and the safety check decides.** Every rescue idea, whether from the planner, an AI or a person, must pass the same questions:
+
+```mermaid
+flowchart TD
+    P["💭 A rescue idea<br/>from the planner, an AI or a person"] --> Q{"Safety check<br/>Right temperature?<br/>Enough free space?<br/>Right destination?<br/>In time for this cargo?<br/>In time for the truck's own cargo?"}
+    Q -- "any answer is no" --> R["⛔ Blocked<br/>with the reason"]
+    Q -- "all yes" --> S["👤 A person approves"]
+    S --> T{"Checked again.<br/>Still safe?"}
+    T -- "no" --> U["🔁 Nothing moves,<br/>find a new plan"]
+    T -- "yes" --> V["✅ Cargo moves"]
+```
+
+**And if no truck can help?** Frostlane says so clearly, shows the time left and advises taking the cargo to a cold store nearby. It keeps searching every 30 seconds.
+
+### Words used here
+
+| Word | Meaning |
+| --- | --- |
+| **Pallet** | A loaded platform of goods. The unit in which space is booked |
+| **Zone** | A part of a truck with its own temperature, chilled or frozen |
+| **Hub** | A city where trucks start and end |
+| **Spoilage deadline** | The moment after which the cargo is no longer good |
+| **Incident** | One emergency for one piece of cargo. The console says "emergency" |
+| **Standby truck** | An empty truck kept in each city, used only for rescues |
+
+---
+
+# 🔧 For engineers
+
+TypeScript everywhere: Fastify, Zod, Drizzle ORM and PostgreSQL in the backend; Vue 3, Vite and Tailwind CSS in the console.
 
 ## Architecture
 
-```text
-  Partner ERP systems      IoT truck sensors        Dispatchers
-          |                        |                     |
-          |                        |            +--------v---------+
-          |                        |            | Console: Vue 3   |
-          |                        |            | served by nginx  |  :8080
-          |                        |            +--------+---------+
-          | POST /bookings         | POST /alerts        | /api/*
-          v                        v                     v
-  +------------------------------------------------------------------+
-  | Backend: Fastify, Zod on every input                       :3000 |
-  |                                                                  |
-  |  bookings      alerts      incidents + rescue      approvals     |
-  |  allocate,     dedupe,     planner (untrusted)     version check,|
-  |  idempotency   open        -> Zod -> validator     re-validate,  |
-  |                incidents   -> stored plan          move cargo    |
-  +--------------------------------+---------------------------------+
-                                   | short transactions, row locks
-                                   v
-  +------------------------------------------------------------------+
-  | PostgreSQL: the only source of truth                             |
-  | row locks, CHECK and UNIQUE constraints, append-only audit_log   |
-  +------------------------------------------------------------------+
+```mermaid
+flowchart TB
+    ERP["Partner ERP systems"] -- "POST /bookings" --> API
+    IOT["IoT truck sensors"] -- "POST /alerts" --> API
+    OPS["Dispatchers"] --> UI["Console<br/>Vue 3, nginx, port 8080"]
+    UI -- "/api" --> API
+    subgraph BE["Backend: Fastify, port 3000"]
+        API["Routes<br/>Zod checks every input"] --> BOOK["Bookings"]
+        API --> ALERT["Alerts"]
+        API --> RESCUE["Rescue<br/>untrusted planner, then validator"]
+        API --> APPROVE["Approvals<br/>version check, validate again"]
+    end
+    BOOK --> DB[("PostgreSQL<br/>row locks, constraints,<br/>append-only audit log")]
+    ALERT --> DB
+    RESCUE --> DB
+    APPROVE --> DB
 ```
 
 There are three containers: `postgres`, `backend` and `frontend`. There is no cache and no queue. The backend keeps no business state in memory.
@@ -151,14 +216,29 @@ There are three containers: `postgres`, `backend` and `frontend`. There is no ca
 
 **State machines.** Every status change is a conditional `UPDATE ... WHERE status = <expected>`.
 
-```text
-Incident:     OPEN -> PLAN_PROPOSED | ESCALATED      ESCALATED -> PLAN_PROPOSED
-              any open state -> RESOLVED (rescued) | DISMISSED (closed by hand)
-Rescue plan:  PROPOSED -> APPROVED | SUPERSEDED      (invalid plans are stored as REJECTED)
-Shipment:     BOOKED -> AT_RISK -> RESCUED           AT_RISK | RESCUED -> CANCELLED (dismissed)
+```mermaid
+stateDiagram-v2
+    direction LR
+    [*] --> OPEN
+    OPEN --> PLAN_PROPOSED: safe plan found
+    OPEN --> ESCALATED: no truck can help
+    ESCALATED --> PLAN_PROPOSED: later search works
+    PLAN_PROPOSED --> RESOLVED: approved or chosen by hand
+    OPEN --> RESOLVED: truck chosen by hand
+    ESCALATED --> RESOLVED: truck chosen by hand
+    PLAN_PROPOSED --> DISMISSED: cold store
+    OPEN --> DISMISSED: cold store
+    ESCALATED --> DISMISSED: cold store
 ```
 
-**Where to look in the code**
+- **Incident:** the diagram above. `RESOLVED` and `DISMISSED` are final.
+- **Rescue plan:** `PROPOSED` becomes `APPROVED` or `SUPERSEDED`. Invalid plans are stored as `REJECTED`.
+- **Shipment:** `BOOKED` → `AT_RISK` → `RESCUED`, or `CANCELLED` after a dismissal.
+
+<details>
+<summary><b>Where to look in the code</b></summary>
+
+<br/>
 
 | Path | Content |
 | --- | --- |
@@ -171,7 +251,22 @@ Shipment:     BOOKED -> AT_RISK -> RESCUED           AT_RISK | RESCUED -> CANCEL
 | `backend/drizzle/` | SQL migrations |
 | `frontend/src/components/` | Console pages |
 
+</details>
+
 ## Key design decisions and trade-offs
+
+| Decision | In plain words |
+| --- | --- |
+| Row locks in PostgreSQL | People wait in line for the same seat, for a moment |
+| All-or-nothing booking | You get the whole order or a clear "no" |
+| Database constraints | Even a bug in the code cannot sell a place twice |
+| Two-layer idempotency | Both the ticket number and the order number stop copies |
+| Version check | You cannot approve something that changed while you were reading |
+| Planner proposes, validator decides | Advice is welcome from anyone, but it has to pass the check |
+| No reservation for proposals | An idea does not block a place that a customer could use |
+| Separate audit for failures | Refused attempts stay in the history too |
+
+The reasons and the costs:
 
 ### PostgreSQL row locks instead of Redis or queues
 
@@ -239,7 +334,7 @@ A success row is written in the same transaction as the change, so both exist or
 
 *Cost:* if the process crashes between the rollback and the log, that one failure row is lost. A successful change is never missing from the history.
 
-## An honest note on the "AI"
+## 🤖 An honest note on the "AI"
 
 **The default planner is not an LLM.** `LocalScorerPlanner` is a deterministic scoring heuristic. It needs no API key and no network. It keeps only trucks that go to the cargo's destination, have the right temperature, and can deliver in time without spoiling their own cargo. It then tries, in order:
 
@@ -283,6 +378,11 @@ Reasons the validator can give:
 
 The backend listens on http://localhost:3000. The console reaches it through `/api`. Errors look like `{ "error": "CODE", "message": "..." }`, sometimes with `details`. Invalid input is `400`, and a busy database is `503` with `Retry-After`.
 
+<details>
+<summary><b>All endpoints</b></summary>
+
+<br/>
+
 | Method and path | Purpose | Main answers |
 | --- | --- | --- |
 | `GET /health` | Liveness | `200` |
@@ -315,6 +415,8 @@ Only when `DEMO_MODE=true`, which is the default in Compose:
 
 The simulators run inside the server because a browser opens only about six connections per host. Fifty requests from a browser would not really arrive together. They still go through the normal routes, validation and transactions.
 
+</details>
+
 ## Tests
 
 The tests need Node 22 and the running stack. They call the real API on port 3000 with a real PostgreSQL.
@@ -331,6 +433,11 @@ cd backend && npm install && npm test
 
 Set `API_URL` to test another address. Last run: 65 of 65 passed.
 
+<details>
+<summary><b>What each test file proves</b></summary>
+
+<br/>
+
 | File in `backend/test/` | Tests | What it proves |
 | --- | --- | --- |
 | `bookings.test.ts` | 8 | 50 parallel bookings on 10 places give exactly 10. Split bookings are atomic. Retries book once. A reused key with another body is refused |
@@ -340,13 +447,17 @@ Set `API_URL` to test another address. Last run: 65 of 65 passed.
 | `validator.test.ts` | 14 | Pure unit tests for all eight reason codes, malformed planner output, and planner order |
 | `demo.test.ts` | 7 | The simulators behind the console report correct results |
 
+</details>
+
 After changing `backend/src/db/schema.ts`, create a migration with:
 
 ```bash
 cd backend && npm run db:generate
 ```
 
-## Known limitations
+## 🚧 Known limitations
+
+This is a prototype. These are the gaps I know about.
 
 **Behaviour to know about**
 
