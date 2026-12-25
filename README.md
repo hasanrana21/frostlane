@@ -1,208 +1,380 @@
-# frostlane
+# Frostlane
 
-Cold-chain pallet booking and emergency re-allocation platform (prototype).
+**Cold-chain pallet booking and emergency re-allocation (prototype).** Frostlane lets pharma, seafood and food suppliers book individual temperature-controlled pallet places on refrigerated trucks, instead of renting whole trucks. When a truck loses its cooling or runs late, it finds other trucks that can still deliver the cargo in time, checks every suggestion with fixed rules, and lets a person approve the rescue. The focus is the core logic: no overselling, no half-booked shipments, no double bookings from retries, no unsafe rescue plans, and no double dispatch when two managers decide at once.
 
-## Run
+Stack: TypeScript everywhere. Fastify, Zod, Drizzle ORM and PostgreSQL in the backend; Vue 3, Vite and Tailwind CSS in the console.
+
+- [Run it](#run-it)
+- [Try it in 5 minutes](#try-it-in-5-minutes)
+- [Architecture](#architecture)
+- [Key design decisions and trade-offs](#key-design-decisions-and-trade-offs)
+- [An honest note on the "AI"](#an-honest-note-on-the-ai)
+- [Assumptions](#assumptions)
+- [API summary](#api-summary)
+- [Tests](#tests)
+- [Known limitations](#known-limitations)
+- [What I would change at larger scale](#what-i-would-change-at-larger-scale)
+- [AI usage](#ai-usage)
+
+## Run it
+
+You need Docker with Compose. Nothing else: no `.env` file and no manual setup.
 
 ```bash
 docker compose up --build
 ```
 
-- Frontend: http://localhost:8080
-- Backend health: http://localhost:3000/health
+| Open | What it is |
+| --- | --- |
+| http://localhost:8080 | Operations console |
+| http://localhost:3000/health | Backend health, answers `{"status":"ok"}` |
 
-No setup needed. To change defaults, copy `.env.example` to `.env`.
+On start, the backend applies the database migrations and then loads the demo data. All seeded times are relative to the database clock, so the demo does not expire.
 
-### Try it in two minutes
+Stop it and keep the data:
 
-Open http://localhost:8080. On the first page, **Trucks**, choose two cities and press Search to see the free pallets on that route; below it is every truck with its status. The page **Problem demos** has one button for each problem in the brief: everyone booking at once, repeated messages, a truck whose cooling fails, and two managers deciding at the same moment. Each button resets the demo data, runs the situation against the real API and says in plain words what happened. Every ✔ is computed from the API's answers.
+```bash
+docker compose down
+```
 
-## Database
+Stop it and delete the database too:
 
-- Schema: `backend/src/db/schema.ts` (Drizzle ORM). SQL migrations live in `backend/drizzle/`.
-- On startup the backend applies pending migrations, then runs the seed (set `SEED_ON_START=false` to skip).
-- The seed has 10 cities, an estimated travel time between every two of them, 27 trucks with a route and one standby truck per city. New seed rows are added to an existing database on the next start.
-- The seed is idempotent (`ON CONFLICT DO NOTHING` on natural keys) and uses only relative times (`now() + interval`).
-- `audit_log` is append-only: a DB trigger blocks `UPDATE`, `DELETE` and `TRUNCATE`.
+```bash
+docker compose down -v
+```
 
-After changing the schema, generate a new migration:
+**Ports already in use?** Copy `.env.example` to `.env` and change `BACKEND_PORT` and `FRONTEND_PORT`.
+
+**Database left over from an older version?** Press **Reset demo data** in the console. The startup seed only adds missing rows; it does not change existing trucks.
+
+## Try it in 5 minutes
+
+Open http://localhost:8080. If the page is in Bangla, press **English** at the top right. Then open the **Problem demos** page. It has one card for each problem in the brief.
+
+Each button first resets the demo data, so you can press them in any order. The buttons call the real API, and every ✔ is computed from the API's answers: a broken guarantee shows as ✘.
+
+### 1. Flash-surge overselling and split shipments
+
+**Click:** **Run the rush** on card 1.
+
+**What happens:** 50 customers book the last 10 places on truck `T-SURGE` at the same moment. Then two orders of 20 pallets, too big for any single truck on the route, are sent one after the other.
+
+**You should see:**
+- 10 booked, 40 told "full". The truck holds 10 pallets and has 10.
+- The first big order is shared by two trucks: 16 pallets on `T-102` and 4 on `T-101`.
+- The second big order does not fit, so none of it is booked.
+
+### 2. Duplicate webhooks and retry storms
+
+**Click:** **Send the copies** on card 2.
+
+**What happens:** one order arrives 20 times in parallel. Then a truck sensor sends the same alarm 20 times, followed by 20 new alarms about the same failure.
+
+**You should see:**
+- 1 booking made, 19 copies ignored.
+- 1 alarm accepted, 19 copies ignored.
+- After the 20 new alarms the team still sees 1 emergency, not 21.
+
+### 3. Cooling failure and rescue
+
+**Click:** **Break the cooling** on card 3. Read the result, then click **Approve and move the cargo to T-B-RESCUE**.
+
+**What happens:** truck `T-B-SICK` loses its cooling with 4 pallets of vaccine on board. A deliberately careless "AI" and the real planner both suggest rescue trucks.
+
+**You should see:**
+- Both careless suggestions are blocked, each with a reason (wrong temperature; too slow).
+- The planner suggests `T-B-RESCUE`: right destination and temperature, enough space, delivers in time.
+- Nothing moves until you approve. After that, the 4 pallets have a place on `T-B-RESCUE`.
+
+The approval is recorded under the name at the top of the page. It is filled with a random nickname, which you can change.
+
+### 4. Two dispatchers deciding at once
+
+**Click:** **Let both approve** on card 4, then **See the history**.
+
+**What happens:** two managers, `ops-A` and `ops-B`, approve two different rescue plans for the same cargo in the same second.
+
+**You should see:**
+- One of them gets the approval. The other is told that the decision was already made. Either one can win.
+- Exactly 1 rescue truck is sent.
+- The history has both attempts: one "Done" and one "Too late, already decided".
+
+### More to try
+
+- **✔ System checks OK** at the top opens six live consistency checks, computed in SQL.
+- **Stress tests** runs the same situations with your own numbers.
+- **Trucks**, **Book**, **Emergencies** and **History** are the daily-work pages. In **Emergencies** you can report a failure on any truck, choose a rescue truck yourself, or close an emergency because the cargo went to a cold store.
+
+## Architecture
+
+```text
+  Partner ERP systems      IoT truck sensors        Dispatchers
+          |                        |                     |
+          |                        |            +--------v---------+
+          |                        |            | Console: Vue 3   |
+          |                        |            | served by nginx  |  :8080
+          |                        |            +--------+---------+
+          | POST /bookings         | POST /alerts        | /api/*
+          v                        v                     v
+  +------------------------------------------------------------------+
+  | Backend: Fastify, Zod on every input                       :3000 |
+  |                                                                  |
+  |  bookings      alerts      incidents + rescue      approvals     |
+  |  allocate,     dedupe,     planner (untrusted)     version check,|
+  |  idempotency   open        -> Zod -> validator     re-validate,  |
+  |                incidents   -> stored plan          move cargo    |
+  +--------------------------------+---------------------------------+
+                                   | short transactions, row locks
+                                   v
+  +------------------------------------------------------------------+
+  | PostgreSQL: the only source of truth                             |
+  | row locks, CHECK and UNIQUE constraints, append-only audit_log   |
+  +------------------------------------------------------------------+
+```
+
+There are three containers: `postgres`, `backend` and `frontend`. There is no cache and no queue. The backend keeps no business state in memory.
+
+**Booking** (one transaction):
+
+1. Insert the idempotency key. If it already exists, return the stored answer, or `422` if the body is different.
+2. Lock the zones that fit the route, temperature and arrival time (`FOR UPDATE`, ascending id).
+3. Read the truck status again in a separate query, now that the locks are held.
+4. Choose the places: the smallest single zone that fits everything, otherwise the largest free zones first.
+5. Not enough space: roll back everything. Otherwise update the zones, insert the shipment, its allocations and the audit row, store the answer, and commit.
+
+**Emergency:**
+
+1. An alert locks the truck's zones, marks the truck `DEGRADED` (cooling failure) or moves its ETA (delay), and opens one incident for each allocation at risk.
+2. A planner proposes. Its output is parsed with Zod, checked by the validator, and stored as `PROPOSED` or `REJECTED` with reason codes.
+3. A dispatcher approves a plan, or picks a truck by hand. Under locks, the version is checked and the plan is validated again on fresh data. Then the cargo moves, and the truck leaves.
+4. If no truck can help, the incident becomes `ESCALATED`. The backend searches again every 30 seconds until the spoilage deadline.
+
+**State machines.** Every status change is a conditional `UPDATE ... WHERE status = <expected>`.
+
+```text
+Incident:     OPEN -> PLAN_PROPOSED | ESCALATED      ESCALATED -> PLAN_PROPOSED
+              any open state -> RESOLVED (rescued) | DISMISSED (closed by hand)
+Rescue plan:  PROPOSED -> APPROVED | SUPERSEDED      (invalid plans are stored as REJECTED)
+Shipment:     BOOKED -> AT_RISK -> RESCUED           AT_RISK | RESCUED -> CANCELLED (dismissed)
+```
+
+**Where to look in the code**
+
+| Path | Content |
+| --- | --- |
+| `backend/src/bookings/` | Allocation, idempotency, booking transaction |
+| `backend/src/alerts/` | Alert ingest |
+| `backend/src/rescue/` | Planners, validator, reason codes |
+| `backend/src/incidents/` | Incident state machine, propose |
+| `backend/src/approvals/` | Approve, override, dismiss, audit query |
+| `backend/src/db/` | Schema, seed, transaction helper |
+| `backend/drizzle/` | SQL migrations |
+| `frontend/src/components/` | Console pages |
+
+## Key design decisions and trade-offs
+
+### PostgreSQL row locks instead of Redis or queues
+
+The scarce resource is a number in a database row, so the lock lives on that same row. `SELECT ... FOR UPDATE` makes competing bookings wait in line, and the lock and the data can never disagree. A Redis lock would add a second system that can expire or fail separately. A queue would make the answer asynchronous, while partners want a yes or no.
+
+Every transaction takes its business locks in one order, so two transactions cannot wait for each other in a circle:
+
+```text
+truck_zones (ascending id) -> trucks -> incidents -> rescue_plans
+```
+
+A booking and an alert on the same truck both lock the zones first. Either the booking commits first and the alert sees its cargo, or the alert commits first and the booking sees a broken truck.
+
+*Cost:* bookings for the same zones run one after another, so one very popular route is limited by a single row. A lock wait over 5 seconds returns `503` with `Retry-After`. A deadlock, if one ever happens, is retried up to 3 times.
+
+### All-or-nothing booking
+
+A shipment that needs several trucks is booked in one transaction. If the last pallet does not fit, nothing is booked.
+
+*Cost:* the customer gets no partial offer. The `409` answer says how many pallets are available, so they can order less.
+
+### Database constraints as the last safety net
+
+The application code should never break these rules. If it has a bug, PostgreSQL still refuses:
+
+| Constraint | Prevents |
+| --- | --- |
+| `CHECK (0 <= reserved_pallets <= capacity_pallets)` | Overselling a zone |
+| `UNIQUE (partner_id, shipment_ref)` | Booking one shipment twice |
+| `UNIQUE` on idempotency keys and alert `event_id` | Processing one message twice |
+| Partial `UNIQUE`: one open incident per allocation | A flood of emergencies for the same cargo |
+| Partial `UNIQUE`: one `APPROVED` plan per incident | Sending two rescue trucks |
+| Trigger on `audit_log` | Changing or deleting history |
+
+### Two-layer idempotency
+
+1. **The key.** `Idempotency-Key` is inserted in the same transaction as the booking, so one cannot exist without the other. The same key and body replay the stored answer. The same key with a different body gets `422`. Without a header, the key is `partnerId:shipmentRef`.
+2. **The business key.** If a partner retries the same shipment with a *new* key, `UNIQUE (partner_id, shipment_ref)` still stops the second booking.
+
+A booking rejected for lack of space does not store its key, so the partner can retry it later.
+
+*Cost:* one extra insert per booking, and a table that keeps growing.
+
+### Optimistic concurrency for dispatchers
+
+People think for minutes, so no lock is held while they decide. Each incident has a `version`, and an approval sends the version the dispatcher saw. If it has changed, the answer is `409` with the current state. The first valid decision wins.
+
+*Cost:* the slower dispatcher has to look again. That is intended.
+
+### The planner proposes, the validator decides
+
+A planner returns `unknown`, and the code treats it as untrusted input. It must pass a Zod parse and then a deterministic validator. The validator is a pure function, so the same input always gives the same answer. Plans chosen by a person go through the same validator. A plan is validated when it is proposed and again when it is approved, because the world may have changed in between.
+
+The planner runs outside any transaction, so a slow one (such as an LLM) never holds a lock.
+
+### A proposed plan does not reserve capacity
+
+A proposal may never be approved, and one incident can have several. Reserving space for each would keep real customers out of scarce cold space.
+
+*Cost:* the space can be gone by the time someone approves. Then the approval returns `409 PLAN_STALE`, nothing moves, and the dispatcher asks for a new plan.
+
+### Failed attempts are audited in a separate transaction
+
+A success row is written in the same transaction as the change, so both exist or neither does. A failed or conflicting attempt rolls back, and a row written inside it would disappear too. It is therefore logged in its own transaction afterwards.
+
+*Cost:* if the process crashes between the rollback and the log, that one failure row is lost. A successful change is never missing from the history.
+
+## An honest note on the "AI"
+
+**The default planner is not an LLM.** `LocalScorerPlanner` is a deterministic scoring heuristic. It needs no API key and no network. It keeps only trucks that go to the cargo's destination, have the right temperature, and can deliver in time without spoiling their own cargo. It then tries, in order:
+
+1. one active truck
+2. several active trucks sharing the cargo
+3. one standby truck
+4. active and standby trucks together
+
+Within a step, the score is based on travel time and spare space.
+
+**An LLM can be added behind the same interface.** `RescuePlanner` has one method, `propose(context): Promise<unknown>`. An adapter would implement it, be added to `PLANNERS`, and be allowed in the `planner` query parameter. No LLM adapter is included. The validator would treat its output like any other.
+
+**`UnsafeAiSimulator` exists to prove the validator.** It gives bad advice on purpose: a nearby truck with the wrong temperature, and a zone filled beyond its free space. It is not a real model.
+
+Reasons the validator can give:
+
+| Code | Meaning |
+| --- | --- |
+| `TEMP_MISMATCH` | The zone's range is not inside the range the cargo needs |
+| `INSUFFICIENT_CAPACITY` | Not enough free pallets in the zone |
+| `DEADLINE_MISSED` | Drive to the broken truck + 15 min transfer + drive to the destination takes too long |
+| `TRUCK_INACTIVE` | The truck is not `ACTIVE` or `STANDBY`, or is the broken truck itself |
+| `WRONG_DESTINATION` | An active truck that does not go to the cargo's destination |
+| `OWN_CARGO_LATE` | The detour would spoil cargo already on the rescue truck |
+| `UNKNOWN_ZONE` | The zone does not exist on that truck |
+| `PALLET_COUNT_MISMATCH` | The plan does not move exactly the pallets at risk |
+
+## Assumptions
+
+- **No authentication**, as the brief asks. `partnerId` comes from the request body and is trusted.
+- **`X-Operator-Id` is attribution only.** It names who decided in the audit log and gives no permissions. It may be URL-encoded, so names in any script work.
+- **Routes are simplified.** A truck goes from one hub to another without stops. Travel times between the 10 cities are fixed estimates, without traffic.
+- **Truck position is simplified.** On the road, a truck counts as being at the last hub it left. There is no GPS.
+- **The spoilage clock starts at booking and never restarts**, not even after a rescue.
+- **Temperature fit is strict:** `zone.temp_min >= required_min` and `zone.temp_max <= required_max`.
+- **Moving cargo between trucks takes 15 minutes.** Normal loading takes no time.
+- **Trucks leave when they are full**, when an operator sends them, or when they go on a rescue. Only trucks still at their origin take bookings.
+- **Each hub has one standby truck** for rescues. It takes no bookings.
+
+## API summary
+
+The backend listens on http://localhost:3000. The console reaches it through `/api`. Errors look like `{ "error": "CODE", "message": "..." }`, sometimes with `details`. Invalid input is `400`, and a busy database is `503` with `Retry-After`.
+
+| Method and path | Purpose | Main answers |
+| --- | --- | --- |
+| `GET /health` | Liveness | `200` |
+| `POST /bookings` | Book a shipment. Optional `Idempotency-Key` | `201` booked, `200` replay, `404` unknown hub, `409` `INSUFFICIENT_CAPACITY`, `ARRIVES_TOO_LATE` or `DUPLICATE_SHIPMENT_REF`, `422` key reused |
+| `POST /alerts` | IoT alert, `COOLING_FAILURE` or `DELAY`. Idempotent on `eventId` | `201` stored, `200` replay, `404` unknown truck, `422` `eventId` reused |
+| `GET /incidents` | List emergencies | `200` |
+| `GET /incidents/:id` | One emergency with its plans and reason codes | `200`, `404` |
+| `POST /incidents/:id/propose?planner=local` | Ask a planner (`local` or `unsafe-ai`) | `201`, `409` already closed, `502` malformed planner output |
+| `POST /incidents/:id/plans/:planId/approve` * | Approve a plan. Optional `Idempotency-Key` | `200`, `409` `REJECTED_CONFLICT` or `PLAN_STALE`, `422` key reused |
+| `POST /incidents/:id/override` * | Choose a truck by hand | `200`, `409` conflict, `422` failed validation |
+| `POST /incidents/:id/dismiss` * | Close without a rescue: the cargo went to a cold store | `200`, `409` conflict |
+| `POST /trucks/:id/depart` * | Send a truck that is not full | `200`, `409` `TRUCK_EMPTY` or `TRUCK_NOT_READY` |
+| `GET /audit?incidentId=&group=` | Newest 200 history rows. `group`: `bookings`, `alerts`, `rescues`, `trucks` | `200` |
+| `GET /admin/zones` | All zones with truck, route and free space | `200` |
+| `GET /admin/allocations` | What is on each truck now | `200` |
+| `GET /admin/invariants` | Six consistency checks in one snapshot | `200` with `ok: true` or `false` |
+
+\* needs the `X-Operator-Id` header. Approve, override and dismiss also need `expectedVersion` in the body.
+
+Only when `DEMO_MODE=true`, which is the default in Compose:
+
+| Method and path | Purpose |
+| --- | --- |
+| `POST /demo/reset` | Restore the demo data. The audit log is kept |
+| `POST /demo/flash-surge` | Many parallel bookings on one truck |
+| `POST /demo/retry-storm` | One booking sent many times in parallel |
+| `POST /demo/alert-storm` | One alert repeated, then many different ones |
+| `POST /demo/dual-approve` | Two operators approve different plans at once |
+| `POST /demo/audit-guard-check` | Try to change the audit log; always rolled back |
+
+The simulators run inside the server because a browser opens only about six connections per host. Fifty requests from a browser would not really arrive together. They still go through the normal routes, validation and transactions.
+
+## Tests
+
+The tests need Node 22 and the running stack. They call the real API on port 3000 with a real PostgreSQL.
+
+**They reset the demo data before each API test**, so do not point them at data you want to keep.
+
+```bash
+docker compose up --build -d
+```
+
+```bash
+cd backend && npm install && npm test
+```
+
+Set `API_URL` to test another address. Last run: 65 of 65 passed.
+
+| File in `backend/test/` | Tests | What it proves |
+| --- | --- | --- |
+| `bookings.test.ts` | 8 | 50 parallel bookings on 10 places give exactly 10. Split bookings are atomic. Retries book once. A reused key with another body is refused |
+| `alerts-rescue.test.ts` | 10 | Duplicate and flooding alerts open one incident per allocation. 20 rounds of alert against bookings leave no cargo without an incident. No rescue possible means `ESCALATED` |
+| `approvals.test.ts` | 13 | 20 rounds of two dispatchers: always one winner and one `409`. Stale plans move nothing. Overrides are validated. Approve against dismiss has one winner. The audit log refuses changes |
+| `trucks.test.ts` | 13 | Trucks leave when full, on command, or for a rescue. Accepted pallets are always on board. Shared and standby rescues work. A detour never spoils a truck's own cargo |
+| `validator.test.ts` | 14 | Pure unit tests for all eight reason codes, malformed planner output, and planner order |
+| `demo.test.ts` | 7 | The simulators behind the console report correct results |
+
+After changing `backend/src/db/schema.ts`, create a migration with:
 
 ```bash
 cd backend && npm run db:generate
 ```
 
-Run the seed again manually (safe to repeat):
+## Known limitations
 
-```bash
-docker compose exec backend node dist/db/seed.js
-```
+**Behaviour to know about**
 
-## Booking API (M2)
+- **Shipment status is too coarse for split shipments.** When one part is rescued, the whole shipment shows `RESCUED`, even if another part is still at risk. It also stays `RESCUED` if the rescue truck breaks down later. The incidents themselves are correct, so nothing is lost from the emergency list.
+- **Idempotency keys are shared by all partners.** If two partners send the same `Idempotency-Key`, the second gets `422`. The key should be unique per partner.
+- **Idempotency keys never expire.** They need a cleanup job.
 
-### `POST /bookings`
+**Not built**
 
-```json
-{
-  "partnerId": "acme", "shipmentRef": "PO-1001", "pallets": 20,
-  "reqTempMin": 2, "reqTempMax": 8, "spoilageWindowMinutes": 600,
-  "originHubId": 1, "destinationHubId": 2
-}
-```
+- There is no arrival or delivery step, and no way to cancel a normal booking. A truck stays on the road until the demo data is reset.
+- There is no live position. A rescue by a truck already on the road is judged from the last hub it left, so its travel time can be wrong.
+- The search for escalated incidents is a timer inside the backend. With several backend instances, each would run it. That is safe because of the locks, but wasteful.
+- Demo endpoints, including reset, are on by default for evaluation. Set `DEMO_MODE=false` anywhere else.
 
-Optional header `Idempotency-Key`. The effective key is the header value, or `partnerId:shipmentRef` when the header is missing.
+**Not measured**
 
-| Result | Status |
-| --- | --- |
-| Booked | `201` + allocations (truck, zone, pallets) |
-| Same key + same body again | `200` + header `Idempotent-Replayed: true`, the stored response |
-| Same key + different body | `422 IDEMPOTENCY_KEY_REUSED` |
-| Not enough compatible free pallets | `409 INSUFFICIENT_CAPACITY` (key is **not** stored, client may retry later) |
-| Same `partnerId` + `shipmentRef` under another key | `409 DUPLICATE_SHIPMENT_REF` |
-| Free space exists, but those trucks arrive after `spoilageWindowMinutes` | `409 ARRIVES_TOO_LATE` (with `available` and `availableButTooLate`) |
-| Unknown hub id | `404 HUB_NOT_FOUND` |
-| Lock wait > 5 s or no DB connection | `503` + `Retry-After` |
-| Invalid body / header | `400 VALIDATION_ERROR` |
+- The tests show that the results are correct under concurrency. They do not measure throughput or latency. There are no load tests.
+- There are no automated tests for the console.
 
-How a booking runs (one transaction, all-or-nothing):
+## What I would change at larger scale
 
-1. Insert the idempotency key (`ON CONFLICT DO NOTHING`). If the key exists: replay or `422`.
-2. Lock candidate zones: `SELECT ... FOR UPDATE OF truck_zones ORDER BY id` (route matches, truck `ACTIVE` and at its origin hub, `eta_at <= now() + spoilageWindowMinutes`, `zone.temp_min >= reqTempMin AND zone.temp_max <= reqTempMax`, free > 0).
-3. After the locks, read truck status and ETA again in a separate query (`FOR NO KEY UPDATE`).
-4. Allocate: the smallest single zone that fits everything; otherwise fill the largest free zones first.
-5. Not enough space: roll back everything (`409`).
-6. Update `reserved_pallets`, insert shipment + allocations + `audit_log` row, store the response, commit.
+1. **Measure first.** Run load tests with realistic booking peaks to find where row locks become the limit.
+2. **Partition by route.** Bookings on different routes do not compete, so zones and shipments can be split by lane.
+3. **Single-writer queue per lane.** For the hottest lanes, one worker takes bookings in order and in batches, instead of many transactions waiting for the same rows. The API then has to answer asynchronously or wait for the worker. The database constraints stay as the safety net.
+4. **Real LLM adapter.** Add it behind `RescuePlanner` with a timeout and a fallback to the local planner. The validator stays the gate.
+5. **Operations.** Move the retry timer to a job runner with leader election, push updates to the console instead of polling, and archive old audit rows and keys.
 
-Rejections are written to `audit_log` in a separate transaction. Deadlocks (`40P01`) are retried up to 3 times. Every transaction sets `lock_timeout = 5s`. The DB pool size is `DB_POOL_MAX` (default 10).
+## AI usage
 
-**Lock order** (every transaction): `truck_zones` (ascending id) → `trucks` → `incidents` → `rescue_plans`. The idempotency key insert happens before any of these, and each transaction claims exactly one key, so a transaction waiting on a key never holds a zone lock (no deadlock cycle).
-
-## Alerts & rescue planning (M3)
-
-### `POST /alerts` (IoT webhook)
-
-```json
-{ "eventId": "evt-123", "truckId": 7, "type": "COOLING_FAILURE" }
-{ "eventId": "evt-124", "truckId": 7, "type": "DELAY", "delayMinutes": 90 }
-```
-
-One transaction:
-
-1. Insert the alert (`event_id` UNIQUE, `ON CONFLICT DO NOTHING`). A duplicate `eventId` returns the stored result (`200`, `Idempotent-Replayed: true`), not an error. The same `eventId` with a different body is `422 EVENT_ID_REUSED`, so a real alert is never silently swallowed.
-2. Lock all of the truck's `truck_zones` (`FOR UPDATE`, ascending id), **then** the truck (`FOR NO KEY UPDATE`).
-3. `COOLING_FAILURE`: `UPDATE trucks SET status = 'DEGRADED' WHERE id = ? AND status IN ('ACTIVE','STANDBY')` (a broken standby truck must not rescue anything). `DELAY`: `eta_at += delayMinutes`.
-4. Read the active allocations **after** the locks. `COOLING_FAILURE`: all of them. `DELAY`: only those where the new `eta_at > booking time + spoilage_window_minutes`.
-5. One incident per allocation: `INSERT ... ON CONFLICT DO NOTHING` on the partial unique index `incidents_one_active_per_allocation` (`WHERE status NOT IN ('RESOLVED','DISMISSED')`). `deadline_at = booking time + spoilage_window_minutes`: the clock never restarts, also not when the rescue truck breaks down too. Shipments go `BOOKED → AT_RISK`.
-6. Audit row in the same transaction.
-
-Why zones first: a booking locks zones first and only then reads the truck status. So a booking and an alert on the same truck queue up on the same rows. Either the booking commits first and the alert sees its allocation, or the alert commits first and the booking sees `DEGRADED` and is rejected.
-
-### Planners and validator
-
-- `RescuePlanner.propose(context) → unknown`. The output is **untrusted**.
-- `LocalScorerPlanner` (`?planner=local`): no external API. It looks at trucks that go to the cargo's destination, have a zone that fits the temperature rule and can deliver in time without spoiling their own cargo, and proposes the first step that works: (1) one `ACTIVE` truck, (2) the cargo split over several `ACTIVE` trucks, (3) one `STANDBY` truck, (4) `ACTIVE` and `STANDBY` trucks together. Score = travel of the slowest truck + 15 min transfer + 60 per extra truck − min(spare pallets, 10); lower is better.
-- **When no truck can help** the incident is `ESCALATED`: the console says so, gives the time left and tells the operator to take the cargo to a cold store nearby. The backend searches again every 30 s for each `ESCALATED` incident whose deadline has not passed. A plan it finds still needs a person's approval.
-- `UnsafeAiSimulator` (`?planner=unsafe-ai`): deliberately returns bad plans (a nearby wrong-temperature zone, and an overfilled zone) to prove that the validator catches them.
-- Validator (pure, deterministic): the output is first Zod-parsed for shape (malformed → `502 PLANNER_OUTPUT_INVALID`), then each plan is checked. Reason codes: `TEMP_MISMATCH`, `INSUFFICIENT_CAPACITY`, `DEADLINE_MISSED` (travel(rescue hub → distressed hub) + 15 + travel(distressed hub → cargo destination) > minutes left), `TRUCK_INACTIVE` (neither `ACTIVE` nor `STANDBY`), `WRONG_DESTINATION` (an `ACTIVE` truck that does not go to the shipment's destination; a `STANDBY` truck takes over the route, so it is exempt), `OWN_CARGO_LATE` (cargo already on the rescue truck would spoil because of the detour), plus two safety codes, `UNKNOWN_ZONE` and `PALLET_COUNT_MISMATCH`.
-
-### When a truck leaves
-
-A truck is on the road when `current_hub_id` is `NULL`; it then takes no bookings. It leaves:
-
-- **when it is full**: the booking that takes the last free pallet of its last zone sends it, in the same transaction (`departedTrucks` in the response);
-- **when an operator sends it**: `POST /trucks/:id/depart` (header `X-Operator-Id`). `409 TRUCK_EMPTY` without cargo, `409 TRUCK_NOT_READY` if it has left or is not working;
-- **when a rescue plan that uses it is approved**. Its ETA becomes the delivery time the validator checked. A `STANDBY` truck becomes `ACTIVE` and takes over the broken truck's route.
-
-Every departure is a `truck.depart` audit row. Bookings and approvals lock the truck row `FOR NO KEY UPDATE`, so two bookings that fill different zones of one truck cannot both miss that it is full. There is one empty `STANDBY` truck per hub (10 chilled + 10 frozen pallets); standby trucks take no bookings.
-
-### Incident endpoints
-
-- `POST /incidents/:id/propose?planner=local|unsafe-ai`: runs the planner outside any transaction. Then, in one transaction, it locks the incident, re-reads fresh data, validates, and stores each plan as `PROPOSED` or `REJECTED` (with reason codes). A valid plan moves the incident to `PLAN_PROPOSED`. If the local planner finds no valid plan, the incident becomes `ESCALATED` with an `escalationReason`. **A proposed plan reserves no capacity**; that happens at approval time (M4), under zone locks.
-- `GET /incidents`, `GET /incidents/:id` (with plans and `reasonCodes`).
-
-Incident states: `OPEN → PLAN_PROPOSED | ESCALATED`, `ESCALATED → PLAN_PROPOSED`, then `RESOLVED` (approve: from `PLAN_PROPOSED`; manual override: from `OPEN`, `ESCALATED` or `PLAN_PROPOSED`) or `DISMISSED` (closed by hand, from any open state). Every change is a conditional `UPDATE ... WHERE status = <expected>` that bumps `version`.
-
-### Demo scenario B (seeded, relative times)
-
-Around Sylhet (SYL): `T-B-SICK` (in transit, chilled, carries shipment `scenario-b/B-VACCINE-1`, 4 pallets for Dhaka, arrives in 7 h, 480 min spoilage window), `T-B-RESCUE` (same hub and destination, chilled, 10 free) and `T-B-FROZEN` (same hub, frozen only). Send a `COOLING_FAILURE` for `T-B-SICK`, then propose with `local` (valid) or `unsafe-ai` (rejected).
-
-## Approve / override (M4)
-
-Header `X-Operator-Id` is required (no auth, attribution only). HTTP headers only carry Latin characters, so the value may be URL-encoded (the console does this, so a Bangla name works). It goes into every audit row as `operator:<id>`.
-
-### `POST /incidents/:id/plans/:planId/approve`
-
-Body `{ "expectedVersion": <incident version the dispatcher saw> }`, optional `Idempotency-Key` header. One transaction:
-
-1. Claim the `Idempotency-Key` (table `approval_idempotency_keys`). Same key + same request → the stored 200 response with `Idempotent-Replayed: true`. Same key + different request → 422. A rolled-back attempt stores no key.
-2. Lock in the global order: the involved `truck_zones` (the at-risk zone and the plan's targets, ascending id) → their `trucks` → the incident → the incident's `rescue_plans`.
-3. Optimistic check: version and status (`PLAN_PROPOSED`) must still match → else **409 `REJECTED_CONFLICT`** with `currentVersion`, `currentStatus`, `approvedPlanId`.
-4. Re-run the **same validator** on fresh, locked data → if invalid, **409 `PLAN_STALE`** with reason codes; nothing moves.
-5. Claim: `UPDATE incidents SET status='RESOLVED', version=version+1 WHERE id=? AND version=? AND status=?` (0 rows → 409).
-6. Release the at-risk allocation and its zone's pallets, reserve on the rescue zone(s) with new allocations, plan → `APPROVED`, other proposed plans → `SUPERSEDED`, shipment `AT_RISK → RESCUED`, success audit row. All in the same transaction.
-
-Failed attempts (`REJECTED_CONFLICT`, `PLAN_STALE`, others `FAILED`) are audited in a **separate** transaction, so the record survives the rollback.
-
-### `POST /incidents/:id/override`
-
-Body `{ expectedVersion, targetTruckZoneId, pallets }`: a manual plan (`source = MANUAL`). Same locks and version check, same validator. Invalid → stored as `REJECTED` with an audit row (outcome `REJECTED`) and **422** with reason codes. Valid → approved by exactly the same code as above.
-
-### `POST /incidents/:id/dismiss`
-
-Body `{ expectedVersion }`: no truck could help and the cargo was taken to a cold store. Same locks and version check as approve, so only one of the two can win. The incident becomes `DISMISSED`, the pallets leave the truck (space freed, so new alerts do not open the emergency again), open plans become `SUPERSEDED`, and the shipment becomes `CANCELLED` once none of its pallets is on a truck.
-
-### `GET /audit?incidentId=&group=`
-
-Both filters are optional; `group` is `bookings`, `alerts`, `rescues` or `trucks`. Newest first (max 200): `operator`, `action`, `outcome`, `entityType`, `entityId`, `details`, `occurredAt`.
-
-The partial UNIQUE index `rescue_plans_one_approved_per_incident` (`rescue_plans(incident_id) WHERE status = 'APPROVED'`) is the DB safety net: even if application code had a bug, Postgres refuses a second `APPROVED` plan for the same incident.
-
-### Demo scenario C (seeded, relative times)
-
-Around Khulna (KHL): `T-C-SICK` is already `DEGRADED` and carries `scenario-c/C-INSULIN-1` (4 chilled pallets for Dhaka, 450 min window). Its incident is `PLAN_PROPOSED` with **two valid competing plans**: to `T-C-RESCUE-1` and to `T-C-RESCUE-2` (both KHL→DHK, 6 free). Two dispatchers can race to approve different plans. `T-C-FROZEN` (frozen only) is there to show a rejected override.
-
-### Admin / demo
-
-- `GET /admin/invariants`: SQL checks in one snapshot: (a) no zone over capacity, (b) each zone's `reserved_pallets` equals the sum of its active allocations (also after rescues), (c) no partially allocated shipment (`BOOKED`, `AT_RISK`, `RESCUED`; pallets of a dismissed incident count as handled), (d) every active allocation on a `DEGRADED` truck has an incident, (e) every `RESOLVED` incident has exactly one `APPROVED` plan, (f) no incident has more than one `APPROVED` plan.
-- `POST /demo/audit-guard-check` (demo only): tries an `UPDATE` and a `DELETE` on `audit_log` inside a transaction that is always rolled back, and reports whether the DB blocked them.
-- `GET /admin/zones`: every zone with truck, route, capacity, reserved and free pallets.
-- `GET /admin/allocations`: read-only list of what is loaded right now (active allocations with partner, shipment ref, zone and pallets). The Trucks page uses it for each truck's "On board" list.
-- `POST /demo/reset` (only when `DEMO_MODE=true`, the compose default): deletes bookings, keys, alerts, incidents and plans child-first (`rescue_plans → incidents → alerts → idempotency_keys → approval_idempotency_keys → allocations → shipments`) so no foreign key is violated, then restores trucks (status, position, ETA) and zones to their seed values and re-creates the seeded scenario-B shipment and scenario C (shipment, alert, incident, two plans). Hubs, trucks and zones are never deleted, so their ids stay stable. `audit_log` has no foreign keys and is never touched.
-
-### Demo simulators (M5, only when `DEMO_MODE=true`)
-
-Each simulator fires its requests with Fastify `app.inject()`, so they go through the real routes, Zod validation, error handler and transactions (no separate code path).
-
-- `POST /demo/flash-surge` `{ count: 1..100, pallets: 1..10 }`: `count` parallel bookings, each with its own `shipmentRef` and key, on the `T-SURGE` route (DHK→KHL, one chilled 10-pallet zone). Returns `succeeded`, `rejected`, `errors`, `palletsBooked`, the zone's `capacity / reservedBefore / reservedAfter`, `oversold` and the `/admin/invariants` result.
-- `POST /demo/retry-storm` `{ count: 2..100 }`: the same booking body with the same `Idempotency-Key`, `count` times in parallel (DHK→CTG, 1 chilled pallet). Returns `requests`, `bookingsCreated` (expect 1), `replays`, `otherStatuses`, `distinctResponses` (expect 1; compared with sorted keys because `jsonb` reorders them), plus `routeFreeBefore` and `capacityRejected`. If the route is already full, every request is a correct 409 `INSUFFICIENT_CAPACITY` and no key is stored, so there are no replays; reset first to see the race.
-- `POST /demo/alert-storm` `{ count: 2..100 }`: a failing sensor on `T-B-SICK`. First the same alert (one `eventId`) `count` times in parallel, then `count` different alerts in parallel. Returns `sameAlert` and `differentAlerts` (`sent`, `stored`, `replayed`, `errors`), `shipmentsOnTruck`, `openIncidentsBefore` and `openIncidentsAfter` (expect one open incident per shipment).
-- `POST /demo/dual-approve` `{ incidentId }`: operators `ops-A` and `ops-B` approve two DIFFERENT `PROPOSED` plans of the incident in parallel with the same `expectedVersion`. Returns both attempts (status + body), the `winner` and the new audit rows. Fewer than two proposed plans → `409 NEED_TWO_PROPOSED_PLANS`. Scenario C is the ready-made target.
-
-**Why server-side:** a browser opens only about 6 HTTP/1.1 connections per host, so "50 parallel requests" from the browser would actually arrive 6 at a time and never race. Inside the server all of them hit the DB pool at the same moment.
-
-## Operations console (M5)
-
-Vue 3 single page at http://localhost:8080 (pages: Trucks, Book, Emergencies, History for daily work; Problem demos and Stress tests for checking the system), written for people without a technical background. All wording for backend codes lives in `frontend/src/utils/words.ts`; the raw codes, ids and versions are under "Technical details". It calls the API through the relative path `/api` (nginx proxies it in Docker, Vite proxies it in `npm run dev`). Lists poll every 2 s and pause while the browser tab is hidden. The name of the person deciding is sent as `X-Operator-Id`; each time the page opens it is filled with a different nickname (Yeti, Igloo, ...), which can be edited. Hubs have no endpoint of their own; the booking form builds its hub list from `/admin/zones`. It reuses the same `Idempotency-Key` while the form is unchanged, so pressing Book twice is safe.
-
-The console is in English and Bangla. The switch at the top is remembered in `localStorage`; the first visit follows the browser's language. Both texts sit side by side in the code, `tr("Book", "বুক করুন")`, so there is no i18n dependency and the compiler rejects a text that has only one language. Order numbers, customer names and "Technical details" are not translated.
-
-### Assumptions
-
-- No auth: `partnerId` is taken from the request body; `X-Operator-Id` is trusted as given.
-- A shipment becomes `RESCUED` when its at-risk pallets were moved to a rescue truck (it still has active allocations, on the rescue truck).
-- Override takes no `Idempotency-Key`; approve does.
-- A booking must arrive before it spoils: truck ETA ≤ now + `spoilageWindowMinutes`. The spoilage clock starts when the booking is made.
-- Loading takes no time: a full truck leaves at once. There is no arrival step yet, so a truck stays on the road until the demo data is reset.
-- Only trucks still at their origin hub can take new bookings (in-transit trucks are skipped).
-- A truck's position for rescue planning is `current_hub_id`, or its origin hub while in transit (we only know the last hub it left).
-- Rescued cargo keeps its spoilage deadline (booking time + `spoilageWindowMinutes`): it must be delivered before it, also when it travels on in a cold truck.
-
-## Tests
-
-Integration tests (Vitest) run against the running API and start every test with `POST /demo/reset`:
-
-```bash
-docker compose up --build -d
-cd backend && npm install && npm test
-```
-
-Set `API_URL` to test another address (default `http://localhost:3000`).
+- Planning and design review were discussed in a separate chat assistant.
+- All code was written with Claude Code. Its logs are in [git-log.md](git-log.md).
