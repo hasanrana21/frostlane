@@ -51,8 +51,12 @@ const REASONS: Words = {
   ],
   INSUFFICIENT_CAPACITY: ["Not enough free space on this truck.", "এই ট্রাকে যথেষ্ট খালি জায়গা নেই।"],
   DEADLINE_MISSED: [
-    "Too far away: the cargo would spoil before this truck arrives.",
-    "অনেক দূরে: এই ট্রাক পৌঁছানোর আগেই মাল নষ্ট হবে।",
+    "Too slow: the cargo would spoil before this truck can deliver it.",
+    "দেরি হবে: এই ট্রাক গন্তব্যে পৌঁছানোর আগেই মাল নষ্ট হবে।",
+  ],
+  WRONG_DESTINATION: [
+    "Wrong direction: this truck does not go to the cargo's destination.",
+    "ভুল গন্তব্য: মাল যেখানে যাবে, এই ট্রাক সেখানে যায় না।",
   ],
   TRUCK_INACTIVE: ["This truck is not working.", "এই ট্রাক সচল নেই।"],
   UNKNOWN_ZONE: ["This truck does not exist.", "এমন কোনো ট্রাক নেই।"],

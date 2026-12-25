@@ -1,8 +1,8 @@
 import {
-  TRANSFER_MINUTES,
   canRescue,
+  deliveryMinutes,
+  goesToDestination,
   tempFits,
-  travelMinutes,
   type PlanProposal,
   type ReasonCode,
   type RescueContext,
@@ -19,7 +19,9 @@ import {
  *   TRUCK_INACTIVE         rescue truck not ACTIVE or STANDBY (or it is the distressed truck itself)
  *   TEMP_MISMATCH          zone.temp_min >= req_min AND zone.temp_max <= req_max fails
  *   INSUFFICIENT_CAPACITY  pallets put into a zone (summed over moves) > its free pallets
- *   DEADLINE_MISSED        travel(rescue hub -> distressed hub) + 15 min > minutes remaining
+ *   WRONG_DESTINATION      an ACTIVE rescue truck goes to another hub than the cargo
+ *   DEADLINE_MISSED        travel(rescue hub -> distressed hub) + 15 min transfer
+ *                          + travel(distressed hub -> cargo destination) > minutes remaining
  * and the whole plan:
  *   PALLET_COUNT_MISMATCH  total moved pallets != pallets of the at-risk allocation
  */
@@ -58,13 +60,21 @@ export function validatePlan(plan: PlanProposal, ctx: RescueContext): Validation
       add("INSUFFICIENT_CAPACITY", `zone ${truck.truckCode}/${zone.code} has ${zone.free} free, plan puts ${used}`, i);
     }
 
-    const travel = travelMinutes(ctx, truck.hubId, distressed.hubId);
-    if (travel === null || travel + TRANSFER_MINUTES > ctx.minutesRemaining) {
+    if (!goesToDestination(ctx, truck)) {
+      add(
+        "WRONG_DESTINATION",
+        `truck ${truck.truckCode} goes to hub ${truck.destinationHubId}, cargo must go to hub ${distressed.destinationHubId}`,
+        i,
+      );
+    }
+
+    const delivery = deliveryMinutes(ctx, truck.hubId);
+    if (delivery === null || delivery > ctx.minutesRemaining) {
       add(
         "DEADLINE_MISSED",
-        travel === null
-          ? `no route from hub ${truck.hubId} to hub ${distressed.hubId}`
-          : `needs ${travel}+${TRANSFER_MINUTES} min, only ${ctx.minutesRemaining} min left`,
+        delivery === null
+          ? `no route from hub ${truck.hubId} via hub ${distressed.hubId} to hub ${distressed.destinationHubId}`
+          : `delivery takes ${delivery} min, only ${ctx.minutesRemaining} min left`,
         i,
       );
     }

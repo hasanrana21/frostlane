@@ -13,6 +13,7 @@ export type RescueContext = {
   distressed: {
     truckId: number;
     hubId: number; // current hub, or origin hub when in transit (documented assumption)
+    destinationHubId: number; // where the cargo has to go
     allocationId: number;
     zoneId: number;
     pallets: number;
@@ -24,6 +25,7 @@ export type RescueContext = {
     truckCode: string;
     status: string;
     hubId: number;
+    destinationHubId: number;
     zones: Array<{
       zoneId: number;
       code: string;
@@ -44,6 +46,21 @@ export function travelMinutes(ctx: RescueContext, fromHubId: number, toHubId: nu
   if (fromHubId === toHubId) return 0;
   return ctx.travel.find((t) => t.fromHubId === fromHubId && t.toHubId === toHubId)?.minutes ?? null;
 }
+
+/**
+ * Minutes until the cargo is DELIVERED if a truck at `fromHubId` rescues it: drive to the
+ * broken truck, move the pallets, drive on to the cargo's destination. Unknown leg = null.
+ */
+export function deliveryMinutes(ctx: RescueContext, fromHubId: number): number | null {
+  const { hubId, destinationHubId } = ctx.distressed;
+  const there = travelMinutes(ctx, fromHubId, hubId);
+  const onward = travelMinutes(ctx, hubId, destinationHubId);
+  return there === null || onward === null ? null : there + TRANSFER_MINUTES + onward;
+}
+
+/** A STANDBY truck takes over the broken truck's route; any other truck keeps its own. */
+export const goesToDestination = (ctx: RescueContext, truck: { status: string; destinationHubId: number }): boolean =>
+  truck.status === "STANDBY" || truck.destinationHubId === ctx.distressed.destinationHubId;
 
 /** Temperature rule (CLAUDE.md): the zone range must sit inside the required range. */
 export function tempFits(zone: { tempMin: number; tempMax: number }, reqMin: number, reqMax: number): boolean {
@@ -77,6 +94,7 @@ export const REASON_CODES = [
   "INSUFFICIENT_CAPACITY",
   "DEADLINE_MISSED",
   "TRUCK_INACTIVE",
+  "WRONG_DESTINATION", // the rescue truck does not go where the cargo has to go
   // Two extra safety codes, so a hallucinated plan can never pass silently:
   "UNKNOWN_ZONE", // zone id does not exist or is not on the named truck
   "PALLET_COUNT_MISMATCH", // plan does not move exactly the at-risk pallets

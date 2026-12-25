@@ -217,8 +217,8 @@ describe("rescue planning", () => {
 
   it("7. no feasible rescue -> incident ESCALATED", async () => {
     // Fill T-B-RESCUE, the only chilled truck close enough: every other one needs 4 h or
-    // more to reach Sylhet and the cargo has 3 h left.
-    await book({ originHubId: hub.SYL, destinationHubId: hub.CTG, pallets: 10 });
+    // more just to reach Sylhet, then 4 h to Dhaka, and the cargo has 5 h left.
+    await book({ originHubId: hub.SYL, destinationHubId: hub.DHK, pallets: 10 });
     // It breaks too, and its cargo takes the whole standby truck at Sylhet.
     const first = (await coolingFailure((await truck("T-B-RESCUE")).id)).body.createdIncidentIds[0];
     const standby = (await truck("T-STANDBY-SYL")).zones.find((z) => z.kind === "CHILLED")!;

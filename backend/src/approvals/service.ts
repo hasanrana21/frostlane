@@ -287,20 +287,28 @@ async function commitPlan(
 }
 
 /**
- * The rescue trucks leave at once. A STANDBY truck becomes a normal ACTIVE one and takes over
- * the broken truck's destination, with an ETA of: drive there + transfer + drive on.
+ * The rescue trucks leave at once. Their new ETA is the time the validator checked: drive to
+ * the broken truck + transfer + drive on. A STANDBY truck becomes a normal ACTIVE one and
+ * takes over the broken truck's route.
  */
 async function sendRescueTrucks(tx: Tx, operator: string, fromZoneId: number, truckIds: number[]): Promise<void> {
+  const sick = sql`(
+    SELECT COALESCE(t.current_hub_id, t.origin_hub_id) AS hub_id, t.destination_hub_id
+    FROM truck_zones z JOIN trucks t ON t.id = z.truck_id WHERE z.id = ${fromZoneId}) sick`;
   await tx.execute(sql`
     UPDATE trucks r
-    SET status = 'ACTIVE', updated_at = now(),
-        destination_hub_id = CASE WHEN sick.destination_hub_id <> r.origin_hub_id
-                                  THEN sick.destination_hub_id ELSE r.destination_hub_id END,
+    SET updated_at = now(),
         eta_at = now() + make_interval(mins => ${TRANSFER_MINUTES}
-          + COALESCE((SELECT minutes FROM travel_times WHERE from_hub_id = r.origin_hub_id AND to_hub_id = sick.hub_id), 0)
+          + COALESCE((SELECT minutes FROM travel_times
+                      WHERE from_hub_id = COALESCE(r.current_hub_id, r.origin_hub_id) AND to_hub_id = sick.hub_id), 0)
           + COALESCE((SELECT minutes FROM travel_times WHERE from_hub_id = sick.hub_id AND to_hub_id = sick.destination_hub_id), 0))
-    FROM (SELECT COALESCE(t.current_hub_id, t.origin_hub_id) AS hub_id, t.destination_hub_id
-          FROM truck_zones z JOIN trucks t ON t.id = z.truck_id WHERE z.id = ${fromZoneId}) sick
+    FROM ${sick}
+    WHERE r.id IN (${idList(truckIds)})`);
+  // After the ETA: that one needs the hub where the STANDBY truck was waiting.
+  await tx.execute(sql`
+    UPDATE trucks r
+    SET status = 'ACTIVE', origin_hub_id = sick.hub_id, destination_hub_id = sick.destination_hub_id, updated_at = now()
+    FROM ${sick}
     WHERE r.id IN (${idList(truckIds)}) AND r.status = 'STANDBY'`);
   const gone = await tx.execute<{ id: number; code: string }>(sql`
     UPDATE trucks SET current_hub_id = NULL, updated_at = now()

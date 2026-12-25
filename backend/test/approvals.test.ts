@@ -117,10 +117,10 @@ describe("approve / override", () => {
 
   it("4. a booking takes the target capacity between propose and approve -> 409 PLAN_STALE, nothing moves", async () => {
     const c = await scenarioC();
-    // RESCUE-1 is the only chilled KHL->CTG truck: 3 of its 6 pallets go to a booking.
+    // A small KHL->DHK booking goes to RESCUE-1 (same free space as RESCUE-2, lower zone id): 3 of its 6 pallets go to a booking.
     const b = await api("POST", "/bookings", {
       partnerId: "acme", shipmentRef: "steal-1", pallets: 3, ...CHILLED, spoilageWindowMinutes: 600,
-      originHubId: hub.KHL, destinationHubId: hub.CTG,
+      originHubId: hub.KHL, destinationHubId: hub.DHK,
     });
     expect(b.status, JSON.stringify(b.body)).toBe(201);
     expect(b.body.allocations[0].truckId).toBe(c.r1.id);
@@ -159,6 +159,17 @@ describe("approve / override", () => {
     expect(manual.reasonCodes).toContain("TEMP_MISMATCH");
     const audit = await auditOf(c.id);
     expect(audit.some((x) => x.action === "rescue_plan.override" && x.outcome === "REJECTED" && x.operator === "operator:erin")).toBe(true);
+  });
+
+  it("5b. override onto a truck that goes to another city -> 422 WRONG_DESTINATION, nothing moves", async () => {
+    const c = await scenarioC();
+    const other = await truck("T-208"); // chilled, CTG -> CXB
+    const before = (await zones()).map((z) => [z.zoneId, z.reserved]);
+    const r = await override(c.id, { expectedVersion: c.version, targetTruckZoneId: other.zones[0]!.zoneId, pallets: 4 });
+    expect(r.status).toBe(422);
+    expect(r.body.details.reasons).toContain("WRONG_DESTINATION");
+    expect((await zones()).map((z) => [z.zoneId, z.reserved])).toEqual(before);
+    expect((await incident(c.id)).status).toBe("PLAN_PROPOSED");
   });
 
   it("6. valid override -> incident RESOLVED, shipment RESCUED, audited with source MANUAL", async () => {

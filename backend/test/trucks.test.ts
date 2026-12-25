@@ -104,13 +104,19 @@ describe("a truck leaves its hub", () => {
     await propose(id);
     expect(await onTheRoad("T-B-RESCUE")).toBe(false); // a proposal moves nothing
     expect((await approveFirst(id)).status).toBe(200);
-    expect(await onTheRoad("T-B-RESCUE")).toBe(true);
+    const after = (await truck("T-B-RESCUE")).zones[0]!;
+    expect(after.currentHubId).toBeNull();
+    expect(after.destinationCode).toBe("DHK"); // where the vaccines have to go
+    // Arrives as promised by the validator: 15 transfer + 240 to Dhaka, inside the 300 min window.
+    expect(after.minutesToArrival).toBeGreaterThanOrEqual(253);
+    expect(after.minutesToArrival).toBeLessThanOrEqual(255);
   });
 });
 
 describe("rescue when no single normal truck fits", () => {
   it("shares the cargo between several trucks", async () => {
-    const r = await book({ originHubId: hub.SYL, destinationHubId: hub.CTG, pallets: 10 });
+    // 800 min: enough for the trucks at Khulna to come to Sylhet and drive on to Dhaka (735).
+    const r = await book({ originHubId: hub.SYL, destinationHubId: hub.DHK, pallets: 10, spoilageWindowMinutes: 800 });
     expect(r.status).toBe(201);
     // Break every other truck that could take all 10 alone, so the cargo has to be shared.
     const big = (await zones()).filter((z) => z.kind === "CHILLED" && z.truckStatus === "ACTIVE" && z.free >= 10);
@@ -127,7 +133,7 @@ describe("rescue when no single normal truck fits", () => {
   });
 
   it("uses the standby truck last; approving makes it a normal truck on the road", async () => {
-    await book({ originHubId: hub.SYL, destinationHubId: hub.CTG, pallets: 10 }); // T-B-RESCUE full
+    await book({ originHubId: hub.SYL, destinationHubId: hub.DHK, pallets: 10 }); // T-B-RESCUE full
     const standby = await truck("T-STANDBY-SYL");
     const id = await breakTruck("T-B-SICK");
     expect((await propose(id)).plans[0].moves).toEqual([
@@ -137,8 +143,23 @@ describe("rescue when no single normal truck fits", () => {
     const after = await truck("T-STANDBY-SYL");
     expect(after.status).toBe("ACTIVE");
     expect(after.zones[0]!.currentHubId).toBeNull();
+    expect(after.zones[0]!.originCode).toBe("SYL");
     expect(after.zones[0]!.destinationCode).toBe("DHK");
     expect((await invariants()).ok).toBe(true);
+  });
+
+  it("a standby truck waiting in the cargo's destination city still brings the cargo there", async () => {
+    const b = await book({ destinationHubId: hub.CUM, pallets: 8 });
+    expect(b.status).toBe(201);
+    const id = await breakTruck("T-205");
+    const zone = (await truck("T-STANDBY-CUM")).zones.find((z) => z.kind === "CHILLED")!.zoneId;
+    const o = await api("POST", `/incidents/${id}/override`, { expectedVersion: 1, targetTruckZoneId: zone, pallets: 8 }, OP);
+    expect(o.status, JSON.stringify(o.body)).toBe(200);
+    const after = (await truck("T-STANDBY-CUM")).zones[0]!;
+    expect([after.originCode, after.destinationCode]).toEqual(["DHK", "CUM"]);
+    // 120 to Dhaka + 15 transfer + 120 back.
+    expect(after.minutesToArrival).toBeGreaterThanOrEqual(253);
+    expect(after.minutesToArrival).toBeLessThanOrEqual(255);
   });
 
   it("every hub has a standby truck", async () => {
@@ -149,13 +170,13 @@ describe("rescue when no single normal truck fits", () => {
   });
 
   it("standby trucks take no bookings", async () => {
-    // KHL -> DHK: only T-STANDBY-KHL and trucks that are out of service.
-    const r = await book({ originHubId: hub.KHL, destinationHubId: hub.DHK });
+    // CTG -> DHK: only T-STANDBY-CTG and T-103, which is already on the road.
+    const r = await book({ originHubId: hub.CTG, destinationHubId: hub.DHK });
     expect(r.body.error).toBe("INSUFFICIENT_CAPACITY");
   });
 
   it("two emergencies want the last standby space -> one gets it, the other plan is stale", async () => {
-    await book({ originHubId: hub.SYL, destinationHubId: hub.CTG, pallets: 10 }); // leaves full
+    await book({ originHubId: hub.SYL, destinationHubId: hub.DHK, pallets: 10 }); // leaves full
     const big = await breakTruck("T-B-RESCUE"); // 10 pallets
     const small = await breakTruck("T-B-SICK"); // 4 pallets
     await propose(small);

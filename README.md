@@ -99,10 +99,10 @@ Why zones first: a booking locks zones first and only then reads the truck statu
 ### Planners and validator
 
 - `RescuePlanner.propose(context) → unknown`. The output is **untrusted**.
-- `LocalScorerPlanner` (`?planner=local`): no external API. It looks at trucks with a zone that fits the temperature rule and can arrive in time, and proposes the first step that works: (1) one `ACTIVE` truck, (2) the cargo split over several `ACTIVE` trucks, (3) one `STANDBY` truck, (4) `ACTIVE` and `STANDBY` trucks together. Score = travel of the slowest truck + 15 min transfer + 60 per extra truck − min(spare pallets, 10); lower is better.
+- `LocalScorerPlanner` (`?planner=local`): no external API. It looks at trucks that go to the cargo's destination, have a zone that fits the temperature rule and can deliver in time, and proposes the first step that works: (1) one `ACTIVE` truck, (2) the cargo split over several `ACTIVE` trucks, (3) one `STANDBY` truck, (4) `ACTIVE` and `STANDBY` trucks together. Score = travel of the slowest truck + 15 min transfer + 60 per extra truck − min(spare pallets, 10); lower is better.
 - **When no truck can help** the incident is `ESCALATED`: the console says so, gives the time left and tells the operator to take the cargo to a cold store nearby. The backend searches again every 30 s for each `ESCALATED` incident whose deadline has not passed. A plan it finds still needs a person's approval.
 - `UnsafeAiSimulator` (`?planner=unsafe-ai`): deliberately returns bad plans (a nearby wrong-temperature zone, and an overfilled zone) to prove that the validator catches them.
-- Validator (pure, deterministic): the output is first Zod-parsed for shape (malformed → `502 PLANNER_OUTPUT_INVALID`), then each plan is checked. Reason codes: `TEMP_MISMATCH`, `INSUFFICIENT_CAPACITY`, `DEADLINE_MISSED` (travel(rescue hub → distressed hub) + 15 > minutes left), `TRUCK_INACTIVE` (neither `ACTIVE` nor `STANDBY`), plus two safety codes, `UNKNOWN_ZONE` and `PALLET_COUNT_MISMATCH`.
+- Validator (pure, deterministic): the output is first Zod-parsed for shape (malformed → `502 PLANNER_OUTPUT_INVALID`), then each plan is checked. Reason codes: `TEMP_MISMATCH`, `INSUFFICIENT_CAPACITY`, `DEADLINE_MISSED` (travel(rescue hub → distressed hub) + 15 + travel(distressed hub → cargo destination) > minutes left), `TRUCK_INACTIVE` (neither `ACTIVE` nor `STANDBY`), `WRONG_DESTINATION` (an `ACTIVE` truck that does not go to the shipment's destination; a `STANDBY` truck takes over the route, so it is exempt), plus two safety codes, `UNKNOWN_ZONE` and `PALLET_COUNT_MISMATCH`.
 
 ### When a truck leaves
 
@@ -110,7 +110,7 @@ A truck is on the road when `current_hub_id` is `NULL`; it then takes no booking
 
 - **when it is full**: the booking that takes the last free pallet of its last zone sends it, in the same transaction (`departedTrucks` in the response);
 - **when an operator sends it**: `POST /trucks/:id/depart` (header `X-Operator-Id`). `409 TRUCK_EMPTY` without cargo, `409 TRUCK_NOT_READY` if it has left or is not working;
-- **when a rescue plan that uses it is approved**. A `STANDBY` truck becomes `ACTIVE` and takes over the broken truck's destination.
+- **when a rescue plan that uses it is approved**. Its ETA becomes the delivery time the validator checked. A `STANDBY` truck becomes `ACTIVE` and takes over the broken truck's route.
 
 Every departure is a `truck.depart` audit row. Bookings and approvals lock the truck row `FOR NO KEY UPDATE`, so two bookings that fill different zones of one truck cannot both miss that it is full. There is one empty `STANDBY` truck per hub (10 chilled + 10 frozen pallets); standby trucks take no bookings.
 
@@ -123,7 +123,7 @@ Incident states: `OPEN → PLAN_PROPOSED | ESCALATED`, `ESCALATED → PLAN_PROPO
 
 ### Demo scenario B (seeded, relative times)
 
-Around Sylhet (SYL): `T-B-SICK` (in transit, chilled, carries shipment `scenario-b/B-VACCINE-1`, 4 pallets, arrives in 2 h, 180 min spoilage window), `T-B-RESCUE` (same hub, chilled, 10 free) and `T-B-FROZEN` (same hub, frozen only). Send a `COOLING_FAILURE` for `T-B-SICK`, then propose with `local` (valid) or `unsafe-ai` (rejected).
+Around Sylhet (SYL): `T-B-SICK` (in transit, chilled, carries shipment `scenario-b/B-VACCINE-1`, 4 pallets for Dhaka, arrives in 4 h, 300 min spoilage window), `T-B-RESCUE` (same hub and destination, chilled, 10 free) and `T-B-FROZEN` (same hub, frozen only). Send a `COOLING_FAILURE` for `T-B-SICK`, then propose with `local` (valid) or `unsafe-ai` (rejected).
 
 ## Approve / override (M4)
 
@@ -154,7 +154,7 @@ The partial UNIQUE index `rescue_plans_one_approved_per_incident` (`rescue_plans
 
 ### Demo scenario C (seeded, relative times)
 
-Around Khulna (KHL): `T-C-SICK` is already `DEGRADED` and carries `scenario-c/C-INSULIN-1` (4 chilled pallets, 240 min window). Its incident is `PLAN_PROPOSED` with **two valid competing plans**: to `T-C-RESCUE-1` (KHL→CTG, 6 free) and to `T-C-RESCUE-2` (KHL→SYL, 6 free). Two dispatchers can race to approve different plans. `T-C-FROZEN` (frozen only) is there to show a rejected override.
+Around Khulna (KHL): `T-C-SICK` is already `DEGRADED` and carries `scenario-c/C-INSULIN-1` (4 chilled pallets for Dhaka, 450 min window). Its incident is `PLAN_PROPOSED` with **two valid competing plans**: to `T-C-RESCUE-1` and to `T-C-RESCUE-2` (both KHL→DHK, 6 free). Two dispatchers can race to approve different plans. `T-C-FROZEN` (frozen only) is there to show a rejected override.
 
 ### Admin / demo
 
@@ -190,6 +190,8 @@ The console is in English and Bangla. The switch at the top is remembered in `lo
 - Loading takes no time: a full truck leaves at once. There is no arrival step yet, so a truck stays on the road until the demo data is reset.
 - Only trucks still at their origin hub can take new bookings (in-transit trucks are skipped).
 - A truck's position for rescue planning is `current_hub_id`, or its origin hub while in transit (we only know the last hub it left).
+- Rescued cargo keeps its spoilage deadline (alert time + `spoilageWindowMinutes`): it must be delivered before it, also when it travels on in a cold truck.
+- Known limit: a rescue can make the rescue truck's own earlier cargo late. That is not checked.
 
 ## Tests
 

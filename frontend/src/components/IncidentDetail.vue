@@ -137,12 +137,14 @@ const approve = (p: Plan) => {
 
 // ---- Manual override ----
 const ovZoneId = ref<number | null>(null);
-// Client-side hint only (the server validator decides): active truck, temperature fits,
-// enough free space for every at-risk pallet. Travel time vs deadline is checked on submit.
+// Client-side hint only (the server validator decides): active truck, same destination
+// (a standby truck takes over the route), temperature fits, enough free space for every
+// at-risk pallet. Travel time vs deadline is checked on submit.
 const zoneFits = (z: Zone) =>
   !!inc.value &&
   z.truckId !== inc.value.truckId &&
   (z.truckStatus === "ACTIVE" || z.truckStatus === "STANDBY") &&
+  (z.truckStatus === "STANDBY" || z.destinationHubId === inc.value.destinationHubId) &&
   z.tempMin >= inc.value.reqTempMin &&
   z.tempMax <= inc.value.reqTempMax &&
   z.free >= inc.value.pallets;
@@ -270,7 +272,7 @@ const dualDemo = () =>
             </button>
           </div>
           <p class="text-xs text-slate-500">
-            {{ tr("Every plan, from anyone, goes through the same safety check: temperature, free space, arrival time. The careless AI gives bad advice on purpose, to show that it gets blocked.", "যে-ই পরিকল্পনা দিক, একই নিরাপত্তা যাচাই হয়: তাপমাত্রা, খালি জায়গা, পৌঁছানোর সময়। অসতর্ক AI ইচ্ছা করেই খারাপ পরামর্শ দেয়, যাতে দেখা যায় সেটি আটকে যায়।") }}
+            {{ tr("Every plan, from anyone, goes through the same safety check: destination, temperature, free space, delivery time. The careless AI gives bad advice on purpose, to show that it gets blocked.", "যে-ই পরিকল্পনা দিক, একই নিরাপত্তা যাচাই হয়: গন্তব্য, তাপমাত্রা, খালি জায়গা, পৌঁছানোর সময়। অসতর্ক AI ইচ্ছা করেই খারাপ পরামর্শ দেয়, যাতে দেখা যায় সেটি আটকে যায়।") }}
           </p>
         </div>
 
@@ -354,16 +356,16 @@ const dualDemo = () =>
             <p :id="`ov-hint-${inc.id}`" class="text-xs text-slate-600">
               {{
                 tr(
-                  `All ${inc.pallets} pallets go to one truck. The safety check runs when you press the button; it also checks if the truck can get there in time.`,
-                  `${inc.pallets}টি প্যালেটই এক ট্রাকে যাবে। বোতাম চাপলে নিরাপত্তা যাচাই হবে; ট্রাক সময়মতো পৌঁছাবে কি না, সেটিও দেখা হবে।`,
+                  `All ${inc.pallets} pallets go to one truck. The safety check runs when you press the button; it also checks if the truck can deliver the cargo in time.`,
+                  `${inc.pallets}টি প্যালেটই এক ট্রাকে যাবে। বোতাম চাপলে নিরাপত্তা যাচাই হবে; ট্রাক সময়মতো মাল পৌঁছে দিতে পারবে কি না, সেটিও দেখা হবে।`,
                 )
               }}
             </p>
             <p v-if="fitting.length === 0" class="rounded-md bg-amber-50 p-2 text-xs text-amber-900">
               {{
                 tr(
-                  `No working truck has the right temperature and room for all ${inc.pallets} pallets right now.`,
-                  `এই মুহূর্তে সঠিক তাপমাত্রায় ${inc.pallets}টি প্যালেটের জায়গা আছে এমন সচল ট্রাক নেই।`,
+                  `No working truck to the same city has the right temperature and room for all ${inc.pallets} pallets right now.`,
+                  `এই মুহূর্তে একই গন্তব্যে যায় এবং সঠিক তাপমাত্রায় ${inc.pallets}টি প্যালেটের জায়গা আছে এমন সচল ট্রাক নেই।`,
                 )
               }}
             </p>
